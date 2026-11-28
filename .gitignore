@@ -56,4 +56,5 @@ plugins/
 .gemini/
 .codegraph/
 *.db
-*.db-journal
+*.db-journal
+*.firebase-applet-config.json
