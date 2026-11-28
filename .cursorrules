@@ -7,4 +7,4 @@ Please adhere strictly to the architecture and engineering standards of the **De
 3. **System Overview & Tool Registry:** See [`docs/SYSTEM_OVERVIEW.md`](docs/SYSTEM_OVERVIEW.md)
 
 - Always read target files completely before modifying them (`Read-Before-Write`).
-- Enforce strict TypeScript typing (`npm run typecheck` -> `0` errors) and unit test verification (`npm test`). 
+- Enforce strict TypeScript typing (`npm run typecheck` -> `0` errors) and unit test verification (`npm test`).
