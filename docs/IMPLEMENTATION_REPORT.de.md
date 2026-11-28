@@ -1,9 +1,9 @@
-# 📋 Dev0 Engineering-Implementierungsbericht (v1.0 → v1.9)
+# 📋 Dev0 Engineering-Implementierungsbericht (v1.0 → v1.9.1)
 
 🇬🇧 [English](IMPLEMENTATION_REPORT.md) | 🇩🇪 **Deutsch** · [⬅ Zurück zum Dokumentations-Zentrum](README.de.md) · [🌐 Master-Konzept](MASTER_CONCEPT.de.md)
 
-**Datum:** `2026-11-10`  
-**Status:** ✅ Alle Meilensteine abgeschlossen & verifiziert (`92+` automatisierte Tests bestanden)
+**Datum:** `2026-11-28`  
+**Status:** ✅ Alle Meilensteine abgeschlossen & verifiziert (`108` automatisierte Tests bestanden)
 
 ---
 
@@ -32,3 +32,8 @@
 ### 1.6 Interaktiver 2D Synapse Memory & Codebase Graph (`utils/synapse-graph.ts`, `components/SynapseGraphView.tsx`)
 - Trennt den Graphen sauber in einen **Memory Graph**-Tab (auch ohne Projekt nutzbar) und einen **Project Code Graph**-Tab.
 - Unterstützt **Node Drag & Drop**, **Linksklick-Inspektor** und **Rechtsklick- / Long-Press-Kontextmenü** sowie die Suche nach Codebase-Dateien und Graph-Knoten unter `Tools -> Search` (mit `Dashboard` auf Slot 1).
+
+### 1.7 Launch-Readiness Security Hardening, Secret-sicheres Firebase & Hook-Stabilität (`v1.9.1`)
+- **Secret-sichere Firebase-Auflösung (`utils/firebase-config.ts`, `app/api/firebase-config+api.ts`):** Statisches Bundling von `firebase-applet-config.json` entfernt und dynamisches Laufzeit-Laden über Umgebungsvariablen oder `/api/firebase-config` für Preview, Netlify und lokale Entwicklung etabliert.
+- **Gehärtete Firestore-Regeln & Server-Owner-Verifikation (`firestore.rules`, `app/api/owner-verify+api.ts`):** Default-Deny-Regeln, `email_verified == true`, aktionsbasierte Updates (`affectedKeys().hasOnly`), korrigierte `/poolKeys`-Eigentümerprüfungen und zeitkonstante Serverprüfung ohne Client-Backdoor-Präfixe umgesetzt.
+- **Ausgehender SSRF-Schutz (`utils/url-safety.ts`) & Cross-Platform-Stabilität:** `/api/fetch`, `/api/models` und `/api/pool` gegen private/Metadaten-IPs und unsichere URL-Schemas abgesichert; `/api/pool`-Payload-Abgleich, React-Hook-Closures, Web-`localStorage`/`Alert`-Guards und ESLint-Warnungen bereinigt.

@@ -6,6 +6,46 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.9.2] - 2026-11-28
+
+### Added
+- **Custom Username Onboarding & Permanent Unique User ID (`components/UsernameSetupModal.tsx`, `components/FreeAIPoolModal.tsx`, `utils/firebase-client.ts`, `utils/free-ai-pool.ts`, `providers/AppProvider.tsx`, `app/_layout.tsx`)**:
+  - Eliminated email-prefix naming (`email.split('@')[0]`) on Google Sign-In. First-time Google users are greeted by a mandatory **Choose Your Username** dialog (`2–32` chars, freely selectable, editable anytime in Account settings) synced to Firestore (`username`, `displayName`, `usernameSet`) without ever overwriting saved custom usernames.
+  - Every authenticated account is permanently anchored to its immutable **Unique User ID** (Firebase Auth UID), surfaced with 1-tap copy controls across onboarding, Account settings, and Owner Governance so renaming never affects projects, quotas, or shared pool keys.
+- **Firestore User Directory Sync for Exclusive Owner (`utils/firebase-client.ts`, `providers/AppProvider.tsx`, `components/FreeAIPoolModal.tsx`)**:
+  - Automatically syncs registered Firestore users (`fetchFirestoreUsersForOwner`) for the verified Owner and persists role promotions/demotions (`admin` <-> `user`) and moderation updates directly to Firestore (`updateFirestoreUserGovernance`).
+
+### Security & Fixed
+- **Exclusive Single-Owner Lock (`firestore.rules`, `firebase-blueprint.json`, `app/api/owner-verify+api.ts`, `utils/free-ai-pool.ts`, `providers/AppProvider.tsx`, `components/FreeAIPoolModal.tsx`)**:
+  - Locked `owner` exclusively to the single verified Owner Google identity (`isExclusiveOwner()`) with zero document-role fallback, retired `/api/owner-verify` (`HTTP 410 Gone`), removed passphrase claiming UI/handlers, and restricted Owner role assignments on other accounts strictly to `'admin' | 'user'`.
+- **Sign-Out Privilege Retention & Auth-Listener Reset (`providers/AppProvider.tsx`, `components/FreeAIPoolModal.tsx`, `utils/free-ai-pool.ts`)**:
+  - Unified logout identity to canonical `usr_guest_local` (`GUEST_USER_ID`), replaced unsafe `users[0]` fallback with `createGuestUser()`, handled `fbUser === null` Firebase auth sign-outs, and stripped any unauthorized cached `'owner'` roles in `loadFreePoolState()`.
+- **Cross-User Project Sandbox Isolation (`providers/ProjectProvider.tsx`, `utils/sandbox-workspace.ts`)**:
+  - Stopped writing authenticated user projects to global `ide_projects` / `ide_current_project` and restricted one-time legacy migration strictly to the local Guest sandbox so User A's projects can never leak into User B's workspace.
+- **Moderation Guards & Owner Prompt Synchronization (`providers/AppProvider.tsx`, `components/FreeAIPoolModal.tsx`)**:
+  - Enforced `canAssignGovernanceRole` and `canModerateGovernanceUser` so Admins can moderate regular users only (never the Owner, other Admins, or themselves), and synced Owner system prompt drafts via `useEffect` when opening the modal or loading settings.
+
+---
+
+## [1.9.1] - 2026-11-28
+
+### Security
+- **Hardened Firestore Security Rules & Zero-Backdoor Owner Governance (`firestore.rules`, `firebase-blueprint.json`, `app/api/owner-verify+api.ts`, `utils/free-ai-pool.ts`, `utils/firebase-client.ts`, `providers/AppProvider.tsx`, `components/FreeAIPoolModal.tsx`)**:
+  - Deployed least-privilege Firestore rules with a global default-deny catch-all, `email_verified == true` enforcement, strict document ID validation (`isValidId`), `hasAll`/`hasOnly` schema checks, action-gated `affectedKeys().hasOnly(...)` updates blocking role/quota self-escalation, safe `!('rawKey' in data)` checks, and corrected `/poolKeys/{keyId}` ownership rules.
+  - Removed client-side hardcoded Owner passphrase prefixes (`DEV0-OWNER-*`), local first-user Owner auto-promotion, and unverified manual profile spoofing; added timing-safe server verification via `POST /api/owner-verify` (`OWNER_CLAIM_PASSPHRASE`).
+- **Secret-Safe Runtime Firebase Configuration (`app/api/firebase-config+api.ts`, `utils/firebase-config.ts`, `.gitignore`)**:
+  - Eliminated static bundling of `firebase-applet-config.json` and added runtime resolution via `FIREBASE_CONFIG_JSON`, `FIREBASE_*`, `EXPO_PUBLIC_FIREBASE_*`, or `/api/firebase-config` (`Cache-Control: no-store`).
+- **Outbound SSRF Protection (`utils/url-safety.ts`, `app/api/fetch+api.ts`, `app/api/models+api.ts`, `app/api/pool+api.ts`)**:
+  - Added shared `validateOutboundUrl` blocking loopback, RFC 1918 private networks, CGNAT, link-local / cloud metadata endpoints, IPv6 private/mapped ranges, obfuscated numeric/hex/octal IPs, embedded credentials, and non-HTTP(S) schemes, with explicit opt-in strictly for local LLM server ports (`1234`, `11434`, `8080`).
+
+### Fixed
+- **Server Key Vault Payload Alignment (`app/api/pool+api.ts`)**:
+  - Aligned `register_key` (accepting both nested `body.key` and flat payloads) and `update_key_thresholds` with `AppProvider.tsx`.
+- **React Hook Closures, Cross-Platform Web Safety & ESLint Cleanliness (`providers/ChatProvider.tsx`, `providers/AgentProvider.tsx`, `components/AgentPlanView.tsx`, `utils/download.ts`, `utils/memo-system.ts`, `app/(tabs)/settings/index.tsx`, `app/(tabs)/chat/index.tsx`, `app.json`)**:
+  - Resolved missing hook dependencies, fixed `AgentPlanView` auto-collapse behavior, guarded Web `localStorage` and `Alert.alert` calls, replaced `Settings` clipboard alert with a cross-platform toast banner, standardized `app.json` branding (`Dev0` `1.9.0`), polished product copy across UI screens, and expanded automated tests to **108 passing tests**.
+
+---
+
 ## [1.9.0] - 2026-11-10
 
 ### Added

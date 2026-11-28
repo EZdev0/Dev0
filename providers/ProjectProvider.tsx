@@ -1,12 +1,12 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import createContextHook from '@nkzw/create-context-hook';
 import { FileNode, Project } from '@/types';
 import { createSampleProject } from '@/utils/sample-project';
 import {
   sanitizeUserSandboxProjects,
-  getPerUserSandboxStorageKey,
-  getPerUserCurrentProjectKey,
+  resolveSandboxStoragePolicy,
+  LEGACY_GUEST_MIGRATION_KEY,
 } from '@/utils/sandbox-workspace';
 import {
   filterVisibleUserFiles,
@@ -129,14 +129,12 @@ export const [ProjectProvider, useProject] = createContextHook(() => {
   const currentProjectIdRef = useRef<string | null>(null);
   currentProjectIdRef.current = currentProjectId;
 
-  const userSandboxKey = useMemo(
-    () => getPerUserSandboxStorageKey(freePoolState?.currentUserId),
+  const sandboxPolicy = useMemo(
+    () => resolveSandboxStoragePolicy(freePoolState?.currentUserId),
     [freePoolState?.currentUserId],
   );
-  const userCurrentProjKey = useMemo(
-    () => getPerUserCurrentProjectKey(freePoolState?.currentUserId),
-    [freePoolState?.currentUserId],
-  );
+  const userSandboxKey = sandboxPolicy.sandboxKey;
+  const userCurrentProjKey = sandboxPolicy.currentProjectKey;
   const userSandboxKeyRef = useRef(userSandboxKey);
   userSandboxKeyRef.current = userSandboxKey;
   const userCurrentProjKeyRef = useRef(userCurrentProjKey);
@@ -158,14 +156,30 @@ export const [ProjectProvider, useProject] = createContextHook(() => {
   useEffect(() => {
     const load = async () => {
       try {
-        const [userProjStr, userIdStr, legacyProjStr, legacyIdStr] = await Promise.all([
+        const [userProjStr, userIdStr] = await Promise.all([
           AsyncStorage.getItem(userSandboxKey),
           AsyncStorage.getItem(userCurrentProjKey),
-          AsyncStorage.getItem('ide_projects'),
-          AsyncStorage.getItem('ide_current_project'),
         ]);
-        const rawStr = userProjStr || legacyProjStr;
-        const idStr = userIdStr || legacyIdStr;
+
+        let rawStr = userProjStr;
+        let idStr = userIdStr;
+
+        // One-time legacy migration ONLY for the local Guest sandbox — NEVER across authenticated UIDs
+        if (!rawStr && sandboxPolicy.allowOneTimeLegacyMigration) {
+          const alreadyMigrated = await AsyncStorage.getItem(LEGACY_GUEST_MIGRATION_KEY);
+          if (alreadyMigrated !== 'true') {
+            const [legacyProjStr, legacyIdStr] = await Promise.all([
+              AsyncStorage.getItem('ide_projects'),
+              AsyncStorage.getItem('ide_current_project'),
+            ]);
+            if (legacyProjStr) {
+              rawStr = legacyProjStr;
+              idStr = idStr || legacyIdStr;
+            }
+            AsyncStorage.setItem(LEGACY_GUEST_MIGRATION_KEY, 'true').catch(console.log);
+          }
+        }
+
         if (rawStr) {
           const parsed: Project[] = JSON.parse(rawStr);
           // Strictly strip any legacy self-source (studio-ide) exposure so the app's own code is never leaked
@@ -192,7 +206,7 @@ export const [ProjectProvider, useProject] = createContextHook(() => {
           currentProjectIdRef.current = null;
         }
       } catch (e) {
-        console.log('[Project] Fehler beim Laden:', e);
+        console.log('[Project] Error loading projects:', e);
       } finally {
         setIsLoaded(true);
       }
@@ -203,7 +217,7 @@ export const [ProjectProvider, useProject] = createContextHook(() => {
         clearTimeout(persistTimerRef.current);
       }
     };
-  }, [userSandboxKey, userCurrentProjKey]);
+  }, [userSandboxKey, userCurrentProjKey, sandboxPolicy.allowOneTimeLegacyMigration]);
 
   const persist = useCallback((updated: Project[]) => {
     if (persistTimerRef.current) {
@@ -214,14 +228,13 @@ export const [ProjectProvider, useProject] = createContextHook(() => {
         const sanitized = sanitizeUserSandboxProjects(updated);
         const serialized = JSON.stringify(sanitized);
         if (serialized.length > 4 * 1024 * 1024) {
-          console.log('[Project] Warnung: Projektdaten sehr groß (' + Math.round(serialized.length / 1024) + 'KB)');
+          console.log('[Project] Warning: Project data very large (' + Math.round(serialized.length / 1024) + 'KB)');
         }
         AsyncStorage.setItem(userSandboxKeyRef.current, serialized).catch(e =>
-          console.log('[Project] Fehler beim Speichern:', e)
+          console.log('[Project] Error saving projects:', e)
         );
-        AsyncStorage.setItem('ide_projects', serialized).catch(console.log);
       } catch (e) {
-        console.log('[Project] Serialisierungsfehler:', e);
+        console.log('[Project] Serialization error:', e);
       }
     }, 300);
   }, []);
@@ -246,7 +259,6 @@ export const [ProjectProvider, useProject] = createContextHook(() => {
     currentProjectIdRef.current = project.id;
     setCurrentProjectId(project.id);
     AsyncStorage.setItem(userCurrentProjKeyRef.current, project.id).catch(console.log);
-    AsyncStorage.setItem('ide_current_project', project.id).catch(console.log);
     return project.id;
   }, [persist, triggerSponsorInteraction]);
 
@@ -259,7 +271,6 @@ export const [ProjectProvider, useProject] = createContextHook(() => {
         const sanitized = sanitizeUserSandboxProjects(updated);
         const serialized = JSON.stringify(sanitized);
         AsyncStorage.setItem(userSandboxKeyRef.current, serialized).catch(console.log);
-        AsyncStorage.setItem('ide_projects', serialized).catch(console.log);
       } catch (e) {
         console.log('[Project] Immediate delete persist error:', e);
       }
@@ -269,10 +280,8 @@ export const [ProjectProvider, useProject] = createContextHook(() => {
         setCurrentProjectId(nextId);
         if (nextId) {
           AsyncStorage.setItem(userCurrentProjKeyRef.current, nextId).catch(console.log);
-          AsyncStorage.setItem('ide_current_project', nextId).catch(console.log);
         } else {
           AsyncStorage.removeItem(userCurrentProjKeyRef.current).catch(console.log);
-          AsyncStorage.removeItem('ide_current_project').catch(console.log);
         }
       }
       return updated;
@@ -283,7 +292,6 @@ export const [ProjectProvider, useProject] = createContextHook(() => {
     currentProjectIdRef.current = id;
     setCurrentProjectId(id);
     AsyncStorage.setItem(userCurrentProjKeyRef.current, id).catch(console.log);
-    AsyncStorage.setItem('ide_current_project', id).catch(console.log);
   }, []);
 
   const updateFiles = useCallback((updater: (files: FileNode[]) => FileNode[]) => {

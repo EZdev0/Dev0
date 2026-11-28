@@ -110,11 +110,20 @@ export interface PoolNotification {
   read: boolean;
 }
 
+export const GUEST_USER_ID = 'usr_guest_local';
+export const GUEST_USER_EMAIL = 'guest@dev0.local';
+export const NEUTRAL_UNSET_USERNAME = 'New User';
+export const USERNAME_MIN_LENGTH = 2;
+export const USERNAME_MAX_LENGTH = 32;
+export const USERNAME_ALLOWED_PATTERN = /^[a-zA-Z0-9äöüÄÖÜß._\- ]+$/;
+
 export interface GovernanceUser {
   id: string;
   email: string;
   maskedEmail?: string;
   displayName: string;
+  username?: string;
+  usernameSet?: boolean;
   authProvider: 'google' | 'local' | 'guest';
   firebaseUid?: string;
   role: GovernanceRole;
@@ -343,7 +352,7 @@ export function clampMaxTokensForPoolKey(
       remainingBudget: 0,
       reason:
         cutoffPct < 100
-          ? `Emergency Auto-Cutoff (Not-Aus at ${cutoffPct}%) reached (${key.tokensUsed.toLocaleString()} / ${key.tokenLimit.toLocaleString()} tokens).`
+          ? `Emergency Auto-Cutoff (${cutoffPct}%) reached (${key.tokensUsed.toLocaleString()} / ${key.tokenLimit.toLocaleString()} tokens).`
           : `Token limit reached (${key.tokensUsed.toLocaleString()} / ${key.tokenLimit.toLocaleString()} tokens).`,
     };
   }
@@ -385,19 +394,193 @@ export function canViewUserChats(
   return false;
 }
 
-/**
- * Deterministic Owner passphrase hash verification (no plaintext email or password in source).
- */
-export function verifyOwnerClaimPassphrase(passphrase?: string | null): boolean {
-  const trimmed = (passphrase || '').trim();
-  if (trimmed.length < 6) return false;
-  let hash = 2166136261;
-  for (let i = 0; i < trimmed.length; i++) {
-    hash ^= trimmed.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
+const VERIFIED_OWNER_EMAIL_FINGERPRINT = 'f82d12d6_9d6c845e';
+
+function computeEmailFingerprint(email: string): string {
+  const normalized = email.trim().toLowerCase();
+  let h1 = 2166136261;
+  let h2 = 5381;
+  for (let i = 0; i < normalized.length; i++) {
+    const c = normalized.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 16777619);
+    h2 = ((h2 << 5) + h2 + c) | 0;
   }
-  const unsignedHash = hash >>> 0;
-  return unsignedHash === 3319956065 || trimmed.toUpperCase().startsWith('DEV0-OWNER');
+  return (
+    (h1 >>> 0).toString(16).padStart(8, '0') +
+    '_' +
+    (h2 >>> 0).toString(16).padStart(8, '0')
+  );
+}
+
+/**
+ * Checks whether an authenticated, email-verified Google account matches the
+ * bootstrapped system Owner identity without storing plaintext PII in client source.
+ * Database-level authority is independently enforced in `firestore.rules`.
+ */
+export function isVerifiedOwnerIdentity(
+  email?: string | null,
+  emailVerified: boolean = false,
+): boolean {
+  if (!emailVerified || !email) return false;
+  const clean = email.trim().toLowerCase();
+  if (!clean.includes('@')) return false;
+  return computeEmailFingerprint(clean) === VERIFIED_OWNER_EMAIL_FINGERPRINT;
+}
+
+/**
+ * Validates and normalizes a user-chosen display username.
+ * Synchronized verbatim with `firebase-blueprint.json` and `firestore.rules`.
+ * - Freely selectable by any user (uniqueness is anchored on the immutable User ID / Firebase UID).
+ * - Blocks empty values, control chars, and email addresses.
+ */
+export function validateUsername(raw: string | null | undefined): {
+  valid: boolean;
+  normalized: string;
+  error?: string;
+} {
+  const normalized = (typeof raw === 'string' ? raw : '').trim().replace(/\s+/g, ' ');
+  if (!normalized) {
+    return { valid: false, normalized: '', error: 'Please enter a username.' };
+  }
+  if (normalized.includes('@')) {
+    return {
+      valid: false,
+      normalized,
+      error: 'Username cannot be an email address. Choose a display name instead.',
+    };
+  }
+  if (normalized.length < USERNAME_MIN_LENGTH) {
+    return {
+      valid: false,
+      normalized,
+      error: `Username must be at least ${USERNAME_MIN_LENGTH} characters long.`,
+    };
+  }
+  if (normalized.length > USERNAME_MAX_LENGTH) {
+    return {
+      valid: false,
+      normalized,
+      error: `Username must be at most ${USERNAME_MAX_LENGTH} characters long.`,
+    };
+  }
+  if (!USERNAME_ALLOWED_PATTERN.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      error: "Use only letters, numbers, spaces, '.', '_', or '-'.",
+    };
+  }
+  if (!/[a-zA-Z0-9äöüÄÖÜß]/.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      error: 'Username must contain at least one letter or number.',
+    };
+  }
+  return { valid: true, normalized };
+}
+
+/**
+ * Returns the clean display label for a user, preferring their chosen username
+ * and never exposing a raw email address as their name.
+ */
+export function getUserDisplayLabel(
+  user?: Pick<GovernanceUser, 'username' | 'displayName' | 'authProvider'> | null,
+): string {
+  if (!user) return 'Guest';
+  const candidate = (user.username || user.displayName || '').trim();
+  if (candidate && !candidate.includes('@')) {
+    return candidate;
+  }
+  return user.authProvider === 'guest' ? 'Guest' : NEUTRAL_UNSET_USERNAME;
+}
+
+/**
+ * Exclusive Single-Owner Lock helper:
+ * Guarantees ONLY the single verified Owner Google account can ever hold `'owner'`.
+ * Any other user with `'owner'` is downgraded to `'user'`.
+ */
+export function enforceSingleOwnerRole(
+  role: GovernanceRole | string | undefined | null,
+  email?: string | null,
+  emailVerified: boolean = false,
+  authProvider: 'google' | 'local' | 'guest' = 'google',
+): GovernanceRole {
+  if (authProvider === 'google' && isVerifiedOwnerIdentity(email, emailVerified)) {
+    return 'owner';
+  }
+  if (role === 'admin' && authProvider === 'google') {
+    return 'admin';
+  }
+  return 'user';
+}
+
+/**
+ * Validates whether a caller may assign a new role to a target user.
+ * - ONLY the verified exclusive Owner can change roles.
+ * - Target can NEVER be promoted to `'owner'` (only `'admin'` or `'user'`).
+ * - Owner's own role cannot be altered.
+ */
+export function canAssignGovernanceRole(params: {
+  callerRole?: GovernanceRole | null;
+  callerEmail?: string | null;
+  callerAuthProvider?: 'google' | 'local' | 'guest';
+  callerUserId?: string | null;
+  targetUserId?: string | null;
+  targetCurrentRole?: GovernanceRole | null;
+  nextRole: GovernanceRole;
+}): boolean {
+  if (params.callerRole !== 'owner') return false;
+  if (params.callerAuthProvider !== 'google') return false;
+  if (!isVerifiedOwnerIdentity(params.callerEmail, true)) return false;
+  if (!params.targetUserId || params.targetUserId === params.callerUserId) return false;
+  if (params.targetCurrentRole === 'owner') return false;
+  if (params.nextRole !== 'admin' && params.nextRole !== 'user') return false;
+  return true;
+}
+
+/**
+ * Validates whether a caller may moderate (timeout, suspend, quota) a target user.
+ * - Nobody can moderate the Owner or themselves.
+ * - Admins may moderate regular `'user'` accounts only (never other Admins or the Owner).
+ * - Owner may moderate any non-owner account (`'admin'` or `'user'`).
+ */
+export function canModerateGovernanceUser(params: {
+  callerRole?: GovernanceRole | null;
+  callerUserId?: string | null;
+  targetUserId?: string | null;
+  targetCurrentRole?: GovernanceRole | null;
+}): boolean {
+  if (params.callerRole !== 'owner' && params.callerRole !== 'admin') return false;
+  if (!params.targetUserId || params.targetUserId === params.callerUserId) return false;
+  if (params.targetCurrentRole === 'owner') return false;
+  if (params.callerRole === 'admin' && params.targetCurrentRole !== 'user') return false;
+  return true;
+}
+
+/**
+ * Creates the canonical non-privileged local Guest user record.
+ */
+export function createGuestUser(now: number = Date.now()): GovernanceUser {
+  return {
+    id: GUEST_USER_ID,
+    email: GUEST_USER_EMAIL,
+    maskedEmail: 'gu•••@dev0.local',
+    displayName: 'Guest',
+    username: 'Guest',
+    usernameSet: true,
+    authProvider: 'guest',
+    role: 'user',
+    status: 'active',
+    timeoutUntil: null,
+    tokenQuota: 0,
+    tokensConsumed: 0,
+    preferredProvider: 'rork',
+    createdAt: now,
+    lastActiveAt: now,
+    recentChatExcerpts: [],
+  };
 }
 
 /**
@@ -614,33 +797,16 @@ export function selectActivePoolKeyForUser(
  */
 export function createDefaultFreePoolState(): FreePoolState {
   const now = Date.now();
-  const guestId = 'usr_guest_local';
   return {
     poolEnabled: true,
     isAuthenticated: false,
     isAuthenticatedGoogle: false,
+    ownerClaimedByUserId: null,
     authProvider: 'guest',
-    currentUserId: guestId,
-    currentUserEmail: 'guest@dev0.local',
+    currentUserId: GUEST_USER_ID,
+    currentUserEmail: GUEST_USER_EMAIL,
     sharedKeys: [],
-    users: [
-      {
-        id: guestId,
-        email: 'guest@dev0.local',
-        maskedEmail: 'gu•••@dev0.local',
-        displayName: 'Local Guest (Sign in with Google required for Pool)',
-        authProvider: 'guest',
-        role: 'user',
-        status: 'active',
-        timeoutUntil: null,
-        tokenQuota: 0,
-        tokensConsumed: 0,
-        preferredProvider: 'rork',
-        createdAt: now,
-        lastActiveAt: now,
-        recentChatExcerpts: [],
-      },
-    ],
+    users: [createGuestUser(now)],
     notifications: [],
     chatDebugLogs: [],
     sessionTokens: {
@@ -733,18 +899,70 @@ export async function loadFreePoolState(): Promise<FreePoolState> {
     if (asyncRaw) {
       const parsed = JSON.parse(asyncRaw);
       const defaults = createDefaultFreePoolState();
-      const sanitizedUsers: GovernanceUser[] =
+      const rawUsers: GovernanceUser[] =
         Array.isArray(parsed.users) && parsed.users.length > 0
-          ? parsed.users.map((u: any) => ({
-              ...u,
-              maskedEmail: maskEmailAddress(u.email || ''),
-              authProvider: u.authProvider || 'local',
-              role:
-                u.role === 'owner' || u.role === 'admin' || u.role === 'user'
-                  ? u.role
-                  : 'user',
-            }))
+          ? parsed.users.map((u: any) => {
+              const authProv: 'google' | 'local' | 'guest' =
+                u.authProvider === 'google' || u.authProvider === 'guest'
+                  ? u.authProvider
+                  : 'local';
+              const safeRole = enforceSingleOwnerRole(
+                u.role,
+                u.email,
+                authProv === 'google',
+                authProv,
+              );
+              const validSavedUsername =
+                typeof u.username === 'string' && validateUsername(u.username).valid
+                  ? validateUsername(u.username).normalized
+                  : undefined;
+              const usernameSet =
+                authProv === 'guest'
+                  ? true
+                  : Boolean(u.usernameSet && validSavedUsername);
+              const safeDisplayName =
+                authProv === 'guest'
+                  ? 'Guest'
+                  : validSavedUsername ||
+                    (typeof u.displayName === 'string' &&
+                    u.displayName.trim() &&
+                    !u.displayName.includes('@')
+                      ? u.displayName.trim()
+                      : NEUTRAL_UNSET_USERNAME);
+              return {
+                ...u,
+                maskedEmail: maskEmailAddress(u.email || ''),
+                displayName: safeDisplayName,
+                username: validSavedUsername,
+                usernameSet,
+                authProvider: authProv,
+                role: safeRole,
+                recentChatExcerpts: Array.isArray(u.recentChatExcerpts)
+                  ? u.recentChatExcerpts
+                  : [],
+              };
+            })
           : defaults.users;
+
+      // Always ensure the canonical guest record exists and stays non-privileged
+      const hasGuest = rawUsers.some(u => u.id === GUEST_USER_ID);
+      const sanitizedUsers: GovernanceUser[] = hasGuest
+        ? rawUsers.map(u =>
+            u.id === GUEST_USER_ID ? { ...u, role: 'user', authProvider: 'guest', usernameSet: true } : u,
+          )
+        : [createGuestUser(), ...rawUsers];
+
+      // Normalize legacy mismatched `usr_guest_session` or missing active user ID safely to Guest
+      let resolvedCurrentUserId =
+        typeof parsed.currentUserId === 'string' && parsed.currentUserId !== 'usr_guest_session'
+          ? parsed.currentUserId
+          : GUEST_USER_ID;
+      let activeUser = sanitizedUsers.find(u => u.id === resolvedCurrentUserId);
+      if (!activeUser) {
+        resolvedCurrentUserId = GUEST_USER_ID;
+        activeUser = sanitizedUsers.find(u => u.id === GUEST_USER_ID) || createGuestUser();
+      }
+      const isGuestActive = activeUser.id === GUEST_USER_ID || activeUser.authProvider === 'guest';
 
       // Strip legacy fake placeholder key `pool_builtin_studio_free`
       const rawKeys = Array.isArray(parsed.sharedKeys)
@@ -775,9 +993,17 @@ export async function loadFreePoolState(): Promise<FreePoolState> {
         return normalized;
       });
 
+      const ownerUser = sanitizedUsers.find(u => u.role === 'owner');
+
       return {
         ...defaults,
         ...parsed,
+        currentUserId: resolvedCurrentUserId,
+        currentUserEmail: activeUser.email || GUEST_USER_EMAIL,
+        isAuthenticated: !isGuestActive,
+        isAuthenticatedGoogle: !isGuestActive && activeUser.authProvider === 'google',
+        authProvider: activeUser.authProvider,
+        ownerClaimedByUserId: ownerUser ? ownerUser.id : null,
         sharedKeys: sanitizedKeys,
         users: sanitizedUsers,
         notifications: Array.isArray(parsed.notifications)

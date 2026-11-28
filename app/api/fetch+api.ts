@@ -1,4 +1,5 @@
 import { ExpoRequest } from 'expo-router/server';
+import { validateOutboundUrl } from '@/utils/url-safety';
 
 export async function GET(request: ExpoRequest) {
   try {
@@ -9,19 +10,15 @@ export async function GET(request: ExpoRequest) {
       return Response.json({ error: 'Query parameter url is required' }, { status: 400 });
     }
 
-    let cleanUrl = targetUrl.trim();
-    if (!cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://')) {
-      cleanUrl = 'https://' + cleanUrl;
+    const urlCheck = validateOutboundUrl(targetUrl);
+    if (!urlCheck.safe || !urlCheck.normalizedUrl) {
+      return Response.json(
+        { error: urlCheck.reason || 'Blocked or invalid target URL' },
+        { status: 400 },
+      );
     }
 
-    try {
-      const parsed = new URL(cleanUrl);
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        return Response.json({ error: 'Only http and https URLs are allowed' }, { status: 400 });
-      }
-    } catch {
-      return Response.json({ error: 'Invalid target URL' }, { status: 400 });
-    }
+    const cleanUrl = urlCheck.normalizedUrl;
 
     // Stage 1: Jina AI Reader (returns clean Markdown/text)
     try {

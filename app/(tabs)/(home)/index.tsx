@@ -43,7 +43,7 @@ export default function ProjectsScreen() {
     setShowTutorialModal,
     setShowMasterConceptModal,
   } = useApp();
-  const [viewMode, setViewMode] = useState<'synapse' | 'tree'>('tree');
+  const [viewMode] = useState<'synapse' | 'tree'>('tree');
 
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set());
   const [activeFile, setActiveFile] = useState<string | null>(null);

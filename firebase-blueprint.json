@@ -2,54 +2,174 @@
   "entities": {
     "GovernanceUser": {
       "title": "GovernanceUser",
-      "description": "Public/governance profile for a Dev0 user with masked email and token quotas.",
+      "description": "Governance profile for a verified Dev0 user with custom username, immutable unique Firebase Auth UID, masked email, role, and token quota.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "description": "Firebase Auth UID or local user ID" },
-        "maskedEmail": { "type": "string", "description": "Masked email address (zero PII leak)" },
-        "displayName": { "type": "string", "description": "Display name" },
-        "authProvider": { "type": "string", "enum": ["google", "local", "guest"] },
-        "role": { "type": "string", "enum": ["owner", "admin", "user"] },
-        "status": { "type": "string", "enum": ["active", "timeout", "suspended"] },
-        "tokenQuota": { "type": "number", "description": "Max token quota (0 = unlimited)" },
-        "tokensConsumed": { "type": "number", "description": "Total tokens consumed" },
-        "createdAt": { "type": "number" },
-        "lastActiveAt": { "type": "number" }
+        "id": {
+          "type": "string",
+          "description": "Immutable unique Firebase Auth UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "maskedEmail": {
+          "type": "string",
+          "description": "Masked email address",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Current display name (mirrors chosen username once set)",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "username": {
+          "type": "string",
+          "description": "User-chosen custom username (freely selectable, editable anytime)",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9äöüÄÖÜß._\\- ]+$"
+        },
+        "usernameSet": {
+          "type": "boolean",
+          "description": "Whether the user has completed the mandatory first-login username setup"
+        },
+        "authProvider": {
+          "type": "string",
+          "enum": ["google", "local", "guest"]
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "admin", "user"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "timeout", "suspended"]
+        },
+        "tokenQuota": {
+          "type": "number",
+          "description": "Max token quota (0 = unlimited)"
+        },
+        "tokensConsumed": {
+          "type": "number",
+          "description": "Total tokens consumed"
+        },
+        "createdAt": {
+          "type": "number",
+          "description": "Unix epoch ms when profile was created"
+        },
+        "lastActiveAt": {
+          "type": "number",
+          "description": "Unix epoch ms when profile was last active"
+        }
       },
-      "required": ["id", "maskedEmail", "displayName", "authProvider", "role", "status", "tokenQuota", "tokensConsumed", "createdAt", "lastActiveAt"]
+      "required": [
+        "id",
+        "maskedEmail",
+        "displayName",
+        "authProvider",
+        "role",
+        "status",
+        "tokenQuota",
+        "tokensConsumed",
+        "createdAt",
+        "lastActiveAt"
+      ]
     },
     "SharedPoolKeyMeta": {
       "title": "SharedPoolKeyMeta",
-      "description": "Masked metadata for a shared API key in AI for Free (raw secret never stored in client Firestore).",
+      "description": "Masked metadata for a shared API key in AI for Free (raw secrets are never stored in Firestore).",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "provider": { "type": "string" },
-        "model": { "type": "string" },
-        "maskedKey": { "type": "string" },
-        "ownerUserId": { "type": "string" },
-        "ownerLabel": { "type": "string" },
-        "targetUserId": { "type": "string" },
-        "tokenLimit": { "type": "number" },
-        "tokensUsed": { "type": "number" },
-        "notifyAtPercent": { "type": "number" },
-        "emergencyCutoffEnabled": { "type": "boolean" },
-        "emergencyCutoffPercent": { "type": "number" },
-        "isActive": { "type": "boolean" },
-        "status": { "type": "string", "enum": ["active", "warning", "emergency_stop", "exhausted", "expired", "paused"] },
-        "createdAt": { "type": "number" }
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "maskedKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "ownerUserId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "targetUserId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tokenLimit": {
+          "type": "number"
+        },
+        "tokensUsed": {
+          "type": "number"
+        },
+        "notifyAtPercent": {
+          "type": "number"
+        },
+        "emergencyCutoffEnabled": {
+          "type": "boolean"
+        },
+        "emergencyCutoffPercent": {
+          "type": "number"
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "warning", "emergency_stop", "exhausted", "expired", "paused"]
+        },
+        "createdAt": {
+          "type": "number"
+        }
       },
-      "required": ["id", "provider", "model", "maskedKey", "ownerUserId", "targetUserId", "tokenLimit", "tokensUsed", "notifyAtPercent", "emergencyCutoffEnabled", "emergencyCutoffPercent", "isActive", "status", "createdAt"]
+      "required": [
+        "id",
+        "provider",
+        "model",
+        "maskedKey",
+        "ownerUserId",
+        "targetUserId",
+        "tokenLimit",
+        "tokensUsed",
+        "notifyAtPercent",
+        "emergencyCutoffEnabled",
+        "emergencyCutoffPercent",
+        "isActive",
+        "status",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/GovernanceUser" },
-      "description": "Authenticated user governance profiles with masked email."
+      "description": "Authenticated user governance profiles with custom usernames, exclusive single-owner lock, strict self-or-admin read isolation, and immutable role/quota fields."
     },
     "/poolKeys/{keyId}": {
       "schema": { "$ref": "#/entities/SharedPoolKeyMeta" },
-      "description": "Masked shared pool key metadata and emergency cutoff status."
+      "description": "Masked shared pool key metadata and emergency cutoff state with owner-only write enforcement."
     }
   }
 }

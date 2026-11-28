@@ -1,3 +1,6 @@
+import { ChatZipArtifact } from '@/utils/chat-zip';
+export type { ChatZipArtifact };
+
 export interface FileNode {
   id: string;
   name: string;
@@ -14,9 +17,6 @@ export interface Project {
   createdAt: number;
   updatedAt: number;
 }
-
-import { ChatZipArtifact } from '@/utils/chat-zip';
-export type { ChatZipArtifact };
 
 export interface DraftedPlanStep {
   id: string;

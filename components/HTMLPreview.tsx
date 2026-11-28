@@ -384,4 +384,6 @@ const styles = StyleSheet.create({
   },
 });
 
+HTMLPreview.displayName = 'HTMLPreview';
+
 export default HTMLPreview;

@@ -1,4 +1,4 @@
-# 🌐 Dev0 — Master Concept, Vision & System Architecture (v1.9)
+# 🌐 Dev0 — Master Concept, Vision & System Architecture (v1.9.1)
 
 🇬🇧 **English** | 🇩🇪 [Deutsch](MASTER_CONCEPT.de.md) · [⬅ Back to Documentation Index](README.md) · [🏠 Main README](../README.md)
 
@@ -24,7 +24,7 @@ Built on **Expo SDK 54, React Native 0.81, React 19, TypeScript 5.9, and isolate
 | :--- | :--- | :--- |
 | **01. Zero Context Loss** | 2D **Synapse Memory Graph** (`utils/synapse-graph.ts`) + BM25 Cross-Chat Reader (`utils/cross-chat-reader.ts`) + Extra YAML Learning (`utils/skill-loader.ts`). | The AI remembers architectural decisions, past chat solutions, and project rules without re-prompting. |
 | **02. Zero Unintended Mutation** | Strict **Mutual-Exclusive Tool Isolation** between **Normal Chat Mode** (artifact-only `.zip` & Plan Cards) and **Agent Mode** (46+ filesystem, Git, and Sub-Agent tools). | Users never experience accidental file overwrites during casual brainstorming. |
-| **03. Zero Credential Exposure** | **Server-Only Key Vault (`/api/pool`)**, Anti-Jailbreak Prompt Guard, 40% Owner Warning, and **50% Non-Destructive Emergency Auto-Cutoff (*Not-Aus*)**. | Teams and communities can share AI quotas safely without leaking raw API keys or exceeding budgets. |
+| **03. Zero Credential Exposure** | **Server-Only Key Vault (`/api/pool`)**, Hardened Firestore Rules, Outbound SSRF Guard (`utils/url-safety.ts`), Anti-Jailbreak Prompt Guard, 40% Owner Warning, and **50% Non-Destructive Emergency Auto-Cutoff**. | Teams and communities can share AI quotas safely without leaking raw API keys, metadata endpoints, or exceeding budgets. |
 | **04. Zero Platform Lock-In** | Native **iOS, Android, Web (PWA/SSR)**, and **Docker Sandbox** support + **10+ AI Providers** (Cloud APIs, Keyless Free Fallbacks, and Local Ollama / LM Studio). | Build, inspect, and deploy software from a workstation, laptop, tablet, or smartphone—online or locally. |
 
 ---
@@ -53,7 +53,7 @@ Built on **Expo SDK 54, React Native 0.81, React 19, TypeScript 5.9, and isolate
 ### D. Engineering Teams, Educators, Hackathons & Open-Source Communities
 - **Challenge:** Providing students, contributors, or hackathon participants with access to frontier LLMs without handing out raw API keys or risking runaway cloud bills.
 - **How Dev0 Empowers Them:**
-  - **"AI for Free" Shared Key Pool & Zero-PII 3-Tier RBAC:** Owners and Admins can provision shared keys in the server vault (`/api/pool`) scoped to specific `User ID`s, time windows, and token budgets—with masked emails (`j***s@gmail.com`), real Firebase Google Sign-In, configurable `40%` warnings, and an automatic `50%` Emergency Stop (*Not-Aus*) that pauses keys **without deleting them**.
+  - **"AI for Free" Shared Key Pool & Zero-PII 3-Tier RBAC:** Owners and Admins can provision shared keys in the server vault (`/api/pool`) scoped to specific `User ID`s, time windows, and token budgets—with masked emails (`j***s@gmail.com`), secret-safe Firebase Google Sign-In (`/api/firebase-config`), timing-safe server Owner verification (`/api/owner-verify`), configurable `40%` warnings, and an automatic `50%` Emergency Auto-Cutoff that pauses keys **without deleting them**.
 
 ---
 
@@ -61,7 +61,7 @@ Built on **Expo SDK 54, React Native 0.81, React 19, TypeScript 5.9, and isolate
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────────────┐
-│                        DEV0 MASTER SYSTEM ARCHITECTURE (v1.9)                      │
+│                       DEV0 MASTER SYSTEM ARCHITECTURE (v1.9.1)                     │
 ├─────────────────────────────────────────┬──────────────────────────────────────────┤
 │  1. DUAL-MODE INTELLIGENCE ENGINE       │  2. EXTENDED THINKING & ORB STREAMING    │
 │  • Normal Chat Mode:                    │  • Forced <think>...</think> Reasoning   │
@@ -132,7 +132,8 @@ Located in **`Tools -> Graph`** and accessible from the Projects toolbar (`compo
 
 ### Pillar 6: Zero-PII Server Key Vault, 50% Emergency Auto-Cutoff & Dual Git Restore
 - **Server-Only Key Vault (`/api/pool`):** Shared API keys are stored server-side, masked in UI (`gsk_••••••••••••9a1f`), protected against prompt-injection key extraction (`inspectPromptForKeyJailbreak`), and hard-clamped on `max_tokens` (`clampMaxTokensForPoolKey`).
-- **Configurable 40% Alert & 50% Non-Destructive Emergency Stop (*Not-Aus*):** Owners configure when to receive quota warnings (default `40%`) and when the automatic Emergency Cutoff triggers (default `50%`). When reached, the key transitions to `status: 'emergency_stop'` (`isActive: false`) **without ever deleting the key**, and automatically rotates to the next available key.
+- **Configurable 40% Alert & 50% Non-Destructive Emergency Auto-Cutoff:** Owners configure when to receive quota warnings (default `40%`) and when the automatic Emergency Cutoff triggers (default `50%`). When reached, the key transitions to `status: 'emergency_stop'` (`isActive: false`) **without ever deleting the key**, and automatically rotates to the next available key.
+- **Hardened Firestore Rules & Outbound SSRF Protection:** Least-privilege Firestore rules enforce `email_verified == true`, action-gated profile updates, and strict pool-key ownership, while `utils/url-safety.ts` blocks private, loopback, and cloud metadata SSRF targets across `/api/fetch`, `/api/models`, and `/api/pool`.
 - **Keyless Resilience Cascade:** If no API key is configured, Dev0 automatically cascades across Rork (`2x` exponential backoff) -> keyless Pollinations AI (`openai`), plus a 4-stage keyless `web_search` and 3-stage `web_fetch` pipeline.
 - **Built-in Dual Git & Restore Points (`utils/git-restore.ts`):** Synchronizes instant browser snapshots with isolated Docker `/api/sandbox` Git commits (`git_status`, `git_create_restore_point`, `git_list_restore_points`, `git_restore_point`).
 
@@ -142,7 +143,7 @@ Located in **`Tools -> Graph`** and accessible from the Projects toolbar (`compo
 
 Dev0 is engineered as a **sustainable, high-impact platform** for the next era of software creation:
 1. **Democratizing Autonomous Engineering:** By combining a Keyless Free AI Fallback, a governed Shared Key Pool (`/api/pool`), and first-class Local LLM support (Ollama / LM Studio), Dev0 enables developers, students, and builders worldwide to experience multi-agent software engineering regardless of hardware or budget constraints.
-2. **Production-Verified Quality:** Backed by **92+ automated unit and integration tests** (`npm test`), strict zero-error TypeScript compilation (`npx tsc --noEmit`), and multi-linter static verification (`ESLint`, `Biome`, `Oxlint`).
+2. **Production-Verified Quality:** Backed by **108 automated unit and integration tests** (`npm test`), strict zero-error TypeScript compilation (`npx tsc --noEmit`), and zero-warning static verification (`ESLint`, `Biome`, `Oxlint`).
 3. **Open Ecosystem & Extensibility:** Through portable `.zip` YAML Skill Packs and standardized `AGENTS.md` contracts, teams and technology partners can publish domain-specific engineering skills (Cloud, Security, WebGL, Mobile, Data Science) that plug directly into Dev0 with zero code changes.
 
 ---

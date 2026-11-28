@@ -11,7 +11,6 @@
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { FileNode } from '@/types';
 
 export interface SubAgentNode {
   id: string;

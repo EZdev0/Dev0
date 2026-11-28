@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import createContextHook from '@nkzw/create-context-hook';
 import {
@@ -20,7 +20,11 @@ import {
   TokenUsageRecord,
   ChatDebugLogEntry,
   PoolUserRole,
+  GUEST_USER_ID,
+  GUEST_USER_EMAIL,
+  NEUTRAL_UNSET_USERNAME,
   createDefaultFreePoolState,
+  createGuestUser,
   loadFreePoolState,
   saveFreePoolState,
   encodePoolSecret,
@@ -28,10 +32,19 @@ import {
   maskEmailAddress,
   evaluatePoolKeyStatus,
   selectActivePoolKeyForUser,
-  verifyOwnerClaimPassphrase,
+  isVerifiedOwnerIdentity,
+  enforceSingleOwnerRole,
+  validateUsername,
+  getUserDisplayLabel,
+  canAssignGovernanceRole,
+  canModerateGovernanceUser,
   detectAuthOrKeyPlaceholder,
 } from '@/utils/free-ai-pool';
 import {
+  fetchFirestoreUserProfile,
+  fetchFirestoreUsersForOwner,
+  updateFirestoreUsername,
+  updateFirestoreUserGovernance,
   signInWithFirebaseGooglePopup,
   signOutFirebaseUser,
   subscribeToFirebaseAuth,
@@ -285,6 +298,9 @@ export const [AppProvider, useApp] = createContextHook(() => {
     const emergencyCutoffEnabled = params.emergencyCutoffEnabled !== false;
     const emergencyCutoffPercent = Math.min(100, Math.max(10, params.emergencyCutoffPercent ?? 50));
 
+    const activeSharer = freePoolStateRef.current.users.find(
+      u => u.id === freePoolStateRef.current.currentUserId,
+    );
     const newKey: SharedPoolKey = {
       id: uniqueId('pool_'),
       provider: params.provider,
@@ -292,7 +308,9 @@ export const [AppProvider, useApp] = createContextHook(() => {
       maskedKey: maskApiKey(params.rawKey),
       encodedSecret: encodePoolSecret(params.rawKey),
       ownerUserId: freePoolStateRef.current.currentUserId,
-      ownerLabel: maskEmailAddress(freePoolStateRef.current.currentUserEmail),
+      ownerLabel: activeSharer
+        ? getUserDisplayLabel(activeSharer)
+        : maskEmailAddress(freePoolStateRef.current.currentUserEmail),
       targetUserId: params.targetUserId || '*',
       tokenLimit: Math.max(0, params.tokenLimit),
       tokensUsed: 0,
@@ -341,8 +359,8 @@ export const [AppProvider, useApp] = createContextHook(() => {
         {
           id: uniqueId('notif_'),
           level: 'success',
-          title: 'New Key Added to Server Vault & Free Pool',
-          message: `Masked key (${newKey.maskedKey}) for ${params.provider.toUpperCase()} (${params.model}) is active. Notify at ${notifyAtPercent}%, Emergency Cutoff (Not-Aus) at ${emergencyCutoffEnabled ? emergencyCutoffPercent + '%' : 'OFF'}.`,
+          title: 'Key Added to Server Vault & Free Pool',
+          message: `Masked key (${newKey.maskedKey}) for ${params.provider.toUpperCase()} (${params.model}) is active. Alert at ${notifyAtPercent}%, Emergency Auto-Cutoff at ${emergencyCutoffEnabled ? emergencyCutoffPercent + '%' : 'OFF'}.`,
           timestamp: now,
           read: false,
         },
@@ -437,41 +455,100 @@ export const [AppProvider, useApp] = createContextHook(() => {
         | 'google'
         | 'local'
         | 'guest'
-        | { authProvider?: 'google' | 'local' | 'guest'; ownerPassphrase?: string },
-      ownerPassphraseArg?: string,
+        | {
+            authProvider?: 'google' | 'local' | 'guest';
+            verifiedRole?: PoolUserRole;
+            firebaseUid?: string;
+            emailVerified?: boolean;
+            username?: string;
+            usernameSet?: boolean;
+            status?: 'active' | 'timeout' | 'suspended';
+            tokenQuota?: number;
+            tokensConsumed?: number;
+          },
+      verifiedRoleArg?: PoolUserRole,
     ) => {
       const cleanEmail = email.trim().toLowerCase();
       if (!cleanEmail) return;
       const now = Date.now();
+      const opts =
+        typeof authProviderOrOptions === 'object' && authProviderOrOptions !== null
+          ? authProviderOrOptions
+          : {};
       const authProvider: 'google' | 'local' | 'guest' =
         typeof authProviderOrOptions === 'string'
           ? authProviderOrOptions
-          : authProviderOrOptions?.authProvider || 'google';
-      const passphrase =
-        typeof authProviderOrOptions === 'object' && authProviderOrOptions !== null
-          ? authProviderOrOptions.ownerPassphrase
-          : ownerPassphraseArg;
-      const claimsOwner = verifyOwnerClaimPassphrase(passphrase);
+          : opts.authProvider || 'google';
+      const emailVerified = Boolean(opts.emailVerified);
+      const requestedRole: PoolUserRole | undefined = opts.verifiedRole || verifiedRoleArg;
+      const enforcedRole: PoolUserRole = enforceSingleOwnerRole(
+        requestedRole,
+        cleanEmail,
+        emailVerified,
+        authProvider,
+      );
 
       updateFreePoolState(prev => {
-        const existing = prev.users.find(u => u.email.toLowerCase() === cleanEmail);
+        const existing = prev.users.find(
+          u =>
+            (opts.firebaseUid && (u.id === opts.firebaseUid || u.firebaseUid === opts.firebaseUid)) ||
+            u.email.toLowerCase() === cleanEmail,
+        );
+
+        const incomingValidUsername =
+          typeof opts.username === 'string' && validateUsername(opts.username).valid
+            ? validateUsername(opts.username).normalized
+            : undefined;
+
         if (existing) {
-          const nextRole: PoolUserRole = claimsOwner ? 'owner' : existing.role;
+          const nextRole: PoolUserRole = enforceSingleOwnerRole(
+            requestedRole || existing.role,
+            cleanEmail,
+            emailVerified || existing.authProvider === 'google',
+            authProvider,
+          );
+          const resolvedUsernameSet =
+            authProvider === 'guest'
+              ? true
+              : opts.usernameSet !== undefined
+                ? Boolean(opts.usernameSet && incomingValidUsername)
+                : Boolean(existing.usernameSet && existing.username);
+          const resolvedUsername = resolvedUsernameSet
+            ? incomingValidUsername || existing.username
+            : undefined;
+          const resolvedDisplayName =
+            authProvider === 'guest'
+              ? 'Guest'
+              : resolvedUsername ||
+                (existing.usernameSet && existing.displayName && !existing.displayName.includes('@')
+                  ? existing.displayName
+                  : NEUTRAL_UNSET_USERNAME);
+          // Migrate id to immutable firebaseUid if previously created locally
+          const canonicalId = opts.firebaseUid || existing.id;
+
           return {
             ...prev,
-            currentUserId: existing.id,
+            currentUserId: canonicalId,
             currentUserEmail: existing.email,
             isAuthenticated: authProvider !== 'guest',
             isAuthenticatedGoogle: authProvider === 'google',
             authProvider,
-            ownerClaimedByUserId: claimsOwner ? existing.id : prev.ownerClaimedByUserId,
+            ownerClaimedByUserId:
+              nextRole === 'owner' ? canonicalId : prev.ownerClaimedByUserId,
             users: prev.users.map(u =>
               u.id === existing.id
                 ? {
                     ...u,
+                    id: canonicalId,
+                    firebaseUid: opts.firebaseUid || u.firebaseUid,
                     maskedEmail: maskEmailAddress(existing.email),
-                    displayName: displayName || u.displayName,
+                    displayName: resolvedDisplayName,
+                    username: resolvedUsername,
+                    usernameSet: resolvedUsernameSet,
                     role: nextRole,
+                    status: opts.status ?? u.status,
+                    tokenQuota: opts.tokenQuota ?? u.tokenQuota,
+                    tokensConsumed: Math.max(u.tokensConsumed, opts.tokensConsumed ?? 0),
                     authProvider,
                     lastActiveAt: now,
                   }
@@ -480,22 +557,35 @@ export const [AppProvider, useApp] = createContextHook(() => {
           };
         }
 
-        // First real Google-authenticated user or valid Owner Passphrase claim becomes Owner (zero hardcoded email)
-        const nonGuestUsers = prev.users.filter(u => u.authProvider === 'google');
-        const isFirstOwner = claimsOwner || (!prev.ownerClaimedByUserId && nonGuestUsers.length === 0);
-        const assignedRole: PoolUserRole = isFirstOwner ? 'owner' : 'user';
-        const newUserId = 'usr_' + cleanEmail.replace(/[^a-z0-9]/g, '_').slice(0, 16);
+        const newUserId =
+          opts.firebaseUid || 'usr_' + cleanEmail.replace(/[^a-z0-9]/g, '_').slice(0, 16);
+        const resolvedUsernameSet =
+          authProvider === 'guest'
+            ? true
+            : Boolean(opts.usernameSet && incomingValidUsername);
+        const resolvedUsername = resolvedUsernameSet ? incomingValidUsername : undefined;
+        const safeFallbackDisplay =
+          authProvider === 'guest'
+            ? 'Guest'
+            : resolvedUsername ||
+              (displayName && !displayName.includes('@') && resolvedUsernameSet
+                ? displayName.trim()
+                : NEUTRAL_UNSET_USERNAME);
+
         const newUser = {
           id: newUserId,
+          firebaseUid: opts.firebaseUid,
           email: cleanEmail,
           maskedEmail: maskEmailAddress(cleanEmail),
-          displayName: displayName || cleanEmail.split('@')[0],
-          role: assignedRole,
+          displayName: safeFallbackDisplay,
+          username: resolvedUsername,
+          usernameSet: resolvedUsernameSet,
+          role: enforcedRole,
           authProvider,
-          status: 'active' as const,
+          status: opts.status || ('active' as const),
           timeoutUntil: null,
-          tokenQuota: 0,
-          tokensConsumed: 0,
+          tokenQuota: opts.tokenQuota ?? 0,
+          tokensConsumed: opts.tokensConsumed ?? 0,
           createdAt: now,
           lastActiveAt: now,
           recentChatExcerpts: [],
@@ -507,7 +597,8 @@ export const [AppProvider, useApp] = createContextHook(() => {
           isAuthenticated: authProvider !== 'guest',
           isAuthenticatedGoogle: authProvider === 'google',
           authProvider,
-          ownerClaimedByUserId: isFirstOwner ? newUserId : prev.ownerClaimedByUserId,
+          ownerClaimedByUserId:
+            enforcedRole === 'owner' ? newUserId : prev.ownerClaimedByUserId,
           users: [...prev.users, newUser],
         };
       });
@@ -515,50 +606,194 @@ export const [AppProvider, useApp] = createContextHook(() => {
     [updateFreePoolState],
   );
 
-  const claimOwnerRole = useCallback(
-    (passphrase: string): boolean => {
-      if (!verifyOwnerClaimPassphrase(passphrase)) {
-        return false;
+  const resetToGuestSession = useCallback(() => {
+    const now = Date.now();
+    updateFreePoolState(prev => {
+      const hasGuest = prev.users.some(u => u.id === GUEST_USER_ID);
+      const nextUsers = hasGuest
+        ? prev.users.map(u =>
+            u.id === GUEST_USER_ID
+              ? { ...u, role: 'user' as const, authProvider: 'guest' as const, usernameSet: true, lastActiveAt: now }
+              : u,
+          )
+        : [createGuestUser(now), ...prev.users];
+      return {
+        ...prev,
+        currentUserId: GUEST_USER_ID,
+        currentUserEmail: GUEST_USER_EMAIL,
+        isAuthenticated: false,
+        isAuthenticatedGoogle: false,
+        authProvider: 'guest',
+        ownerClaimedByUserId: null,
+        users: nextUsers,
+      };
+    });
+  }, [updateFreePoolState]);
+
+  const refreshFirestoreUsers = useCallback(async () => {
+    const current = freePoolStateRef.current;
+    const caller = current.users.find(u => u.id === current.currentUserId);
+    if (
+      !current.isAuthenticatedGoogle ||
+      caller?.role !== 'owner' ||
+      !isVerifiedOwnerIdentity(caller.email, true)
+    ) {
+      return;
+    }
+    const remoteUsers = await fetchFirestoreUsersForOwner();
+    if (remoteUsers.length === 0) return;
+
+    updateFreePoolState(prev => {
+      const byId = new Map(prev.users.map(u => [u.id, u]));
+      for (const remote of remoteUsers) {
+        const local = byId.get(remote.id);
+        const isSelfOwner = remote.id === prev.currentUserId;
+        const safeRole: PoolUserRole = isSelfOwner
+          ? 'owner'
+          : remote.role === 'admin'
+            ? 'admin'
+            : 'user';
+        byId.set(remote.id, {
+          id: remote.id,
+          firebaseUid: remote.id,
+          email: local?.email || remote.maskedEmail,
+          maskedEmail: remote.maskedEmail,
+          displayName: remote.displayName,
+          username: remote.username,
+          usernameSet: remote.usernameSet,
+          authProvider: remote.authProvider,
+          role: safeRole,
+          status: remote.status,
+          timeoutUntil: local?.timeoutUntil ?? null,
+          suspendReason: local?.suspendReason,
+          tokenQuota: remote.tokenQuota,
+          tokensConsumed: Math.max(local?.tokensConsumed ?? 0, remote.tokensConsumed),
+          preferredProvider: local?.preferredProvider,
+          createdAt: remote.createdAt,
+          lastActiveAt: Math.max(local?.lastActiveAt ?? 0, remote.lastActiveAt),
+          recentChatExcerpts: local?.recentChatExcerpts || [],
+        });
       }
+      if (!byId.has(GUEST_USER_ID)) {
+        byId.set(GUEST_USER_ID, createGuestUser());
+      }
+      return {
+        ...prev,
+        users: Array.from(byId.values()),
+      };
+    });
+  }, [updateFreePoolState]);
+
+  const updateCurrentUsername = useCallback(
+    async (
+      rawUsername: string,
+    ): Promise<{ success: boolean; message: string; username?: string }> => {
+      const check = validateUsername(rawUsername);
+      if (!check.valid) {
+        return { success: false, message: check.error || 'Invalid username.' };
+      }
+
+      const current = freePoolStateRef.current;
+      const activeUser = current.users.find(u => u.id === current.currentUserId);
+      if (!activeUser || activeUser.id === GUEST_USER_ID) {
+        return {
+          success: false,
+          message: 'Sign in with Google to save a persistent username.',
+        };
+      }
+
+      const targetUid = activeUser.firebaseUid || activeUser.id;
+      if (current.isAuthenticatedGoogle) {
+        const res = await updateFirestoreUsername(
+          targetUid,
+          check.normalized,
+          activeUser.email,
+          true,
+        );
+        if (!res.success) {
+          return {
+            success: false,
+            message: res.error || 'Could not save username. Please try again.',
+          };
+        }
+      }
+
+      const now = Date.now();
       updateFreePoolState(prev => ({
         ...prev,
-        ownerClaimedByUserId: prev.currentUserId,
         users: prev.users.map(u =>
-          u.id === prev.currentUserId ? { ...u, role: 'owner' } : u,
+          u.id === prev.currentUserId
+            ? {
+                ...u,
+                username: check.normalized,
+                displayName: check.normalized,
+                usernameSet: true,
+                lastActiveAt: now,
+              }
+            : u,
         ),
-        notifications: [
-          {
-            id: uniqueId('notif_'),
-            level: 'success',
-            title: 'Owner Privileges Activated',
-            message: 'Current account is now verified as System Owner with full governance and chat audit permissions.',
-            timestamp: Date.now(),
-            read: false,
-          },
-          ...prev.notifications.slice(0, 29),
-        ],
       }));
-      return true;
+
+      return {
+        success: true,
+        username: check.normalized,
+        message: `Username saved as "${check.normalized}".`,
+      };
     },
     [updateFreePoolState],
   );
 
-  // Real Firebase Google Sign-In Subscription & Startup Connectivity Check
+  // Firebase Google Sign-In Subscription & Startup Connectivity Check
   useEffect(() => {
     void testFirestoreConnection();
     const unsub = subscribeToFirebaseAuth(fbUser => {
       if (fbUser && fbUser.email) {
         const check = detectAuthOrKeyPlaceholder({ email: fbUser.email });
         if (!check.isPlaceholder) {
-          switchUserIdentity(fbUser.email, fbUser.displayName || fbUser.email.split('@')[0], 'google');
+          const email = fbUser.email;
+          const emailVerified = Boolean(fbUser.emailVerified);
+          const immediateRole: PoolUserRole = enforceSingleOwnerRole(
+            'user',
+            email,
+            emailVerified,
+            'google',
+          );
+          switchUserIdentity(email, NEUTRAL_UNSET_USERNAME, {
+            authProvider: 'google',
+            verifiedRole: immediateRole,
+            firebaseUid: fbUser.uid,
+            emailVerified,
+          });
+          // Sync authoritative custom username, usernameSet, role, and quotas from Firestore
+          void fetchFirestoreUserProfile(fbUser.uid, email, emailVerified).then(profile => {
+            if (profile) {
+              switchUserIdentity(email, profile.displayName, {
+                authProvider: 'google',
+                verifiedRole: profile.role,
+                firebaseUid: fbUser.uid,
+                emailVerified,
+                username: profile.username,
+                usernameSet: profile.usernameSet,
+                status: profile.status,
+                tokenQuota: profile.tokenQuota,
+                tokensConsumed: profile.tokensConsumed,
+              });
+            }
+            if (immediateRole === 'owner') {
+              void refreshFirestoreUsers();
+            }
+          });
         }
+      } else if (fbUser === null && freePoolStateRef.current.isAuthenticatedGoogle) {
+        // Ensure signed-out or expired Firebase sessions immediately drop back to Guest
+        resetToGuestSession();
       }
     });
     return () => unsub();
-  }, [switchUserIdentity]);
+  }, [switchUserIdentity, refreshFirestoreUsers, resetToGuestSession]);
 
   const signInWithRealGoogleFirebase = useCallback(
-    async (ownerPassphrase?: string): Promise<{ success: boolean; message: string }> => {
+    async (): Promise<{ success: boolean; message: string }> => {
       try {
         const fbUser = await signInWithFirebaseGooglePopup();
         const emailStr = fbUser.email || '';
@@ -566,68 +801,122 @@ export const [AppProvider, useApp] = createContextHook(() => {
         if (check.isPlaceholder) {
           return { success: false, message: check.reasons.join(' ') };
         }
-        switchUserIdentity(emailStr, fbUser.displayName || emailStr.split('@')[0], 'google', ownerPassphrase);
+        switchUserIdentity(emailStr, fbUser.displayName, {
+          authProvider: 'google',
+          verifiedRole: fbUser.role,
+          firebaseUid: fbUser.uid,
+          emailVerified: fbUser.emailVerified,
+          username: fbUser.username,
+          usernameSet: fbUser.usernameSet,
+        });
+        if (fbUser.role === 'owner') {
+          void refreshFirestoreUsers();
+        }
         return {
           success: true,
-          message: `Verified via Firebase Google Auth (${maskEmailAddress(emailStr)}).`,
+          message:
+            fbUser.usernameSet && fbUser.username
+              ? `Signed in as ${fbUser.username}.`
+              : 'Signed in with Google. Choose your username to continue.',
         };
       } catch (err: any) {
         return {
           success: false,
-          message: err?.message || 'Firebase Google Sign-In popup could not complete.',
+          message: err?.message || 'Google Sign-In could not be completed.',
         };
       }
     },
-    [switchUserIdentity],
+    [switchUserIdentity, refreshFirestoreUsers],
   );
 
   const signOutRealGoogleFirebase = useCallback(async () => {
     await signOutFirebaseUser();
-    updateFreePoolState(prev => ({
-      ...prev,
-      currentUserId: 'usr_guest_session',
-      currentUserEmail: 'guest@local.sandbox',
-      isAuthenticated: false,
-      isAuthenticatedGoogle: false,
-      authProvider: 'guest',
-    }));
-  }, [updateFreePoolState]);
+    resetToGuestSession();
+  }, [resetToGuestSession]);
 
   const setUserRole = useCallback(
     (userId: string, role: PoolUserRole) => {
-      updateFreePoolState(prev => {
-        const caller = prev.users.find(u => u.id === prev.currentUserId);
-        if (caller?.role !== 'owner') return prev;
-        return {
-          ...prev,
-          users: prev.users.map(u => (u.id === userId ? { ...u, role } : u)),
-        };
-      });
+      if (role !== 'admin' && role !== 'user') return;
+      const current = freePoolStateRef.current;
+      const caller = current.users.find(u => u.id === current.currentUserId);
+      const target = current.users.find(u => u.id === userId);
+      if (
+        !target ||
+        !canAssignGovernanceRole({
+          callerRole: caller?.role,
+          callerEmail: caller?.email,
+          callerAuthProvider: caller?.authProvider,
+          callerUserId: caller?.id,
+          targetUserId: target.id,
+          targetCurrentRole: target.role,
+          nextRole: role,
+        })
+      ) {
+        return;
+      }
+
+      updateFreePoolState(prev => ({
+        ...prev,
+        users: prev.users.map(u => (u.id === userId ? { ...u, role } : u)),
+      }));
+      void updateFirestoreUserGovernance(target.firebaseUid || target.id, { role });
     },
     [updateFreePoolState],
   );
 
   const timeoutUser = useCallback((userId: string, minutes: number | null) => {
+    const current = freePoolStateRef.current;
+    const caller = current.users.find(u => u.id === current.currentUserId);
+    const target = current.users.find(u => u.id === userId);
+    if (
+      !target ||
+      !canModerateGovernanceUser({
+        callerRole: caller?.role,
+        callerUserId: caller?.id,
+        targetUserId: target.id,
+        targetCurrentRole: target.role,
+      })
+    ) {
+      return;
+    }
+
     const now = Date.now();
+    const nextStatus = minutes ? 'timeout' : 'active';
     updateFreePoolState(prev => ({
       ...prev,
       users: prev.users.map(u => {
         if (u.id !== userId) return u;
         return {
           ...u,
-          status: minutes ? 'timeout' : 'active',
+          status: nextStatus,
           timeoutUntil: minutes ? now + minutes * 60 * 1000 : null,
         };
       }),
     }));
+    void updateFirestoreUserGovernance(target.firebaseUid || target.id, { status: nextStatus });
   }, [updateFreePoolState]);
 
   const toggleSuspendUser = useCallback((userId: string, reason?: string) => {
+    const current = freePoolStateRef.current;
+    const caller = current.users.find(u => u.id === current.currentUserId);
+    const target = current.users.find(u => u.id === userId);
+    if (
+      !target ||
+      !canModerateGovernanceUser({
+        callerRole: caller?.role,
+        callerUserId: caller?.id,
+        targetUserId: target.id,
+        targetCurrentRole: target.role,
+      })
+    ) {
+      return;
+    }
+
+    const nextStatus = target.status === 'suspended' ? 'active' : 'suspended';
     updateFreePoolState(prev => ({
       ...prev,
       users: prev.users.map(u => {
         if (u.id !== userId) return u;
-        const nextStatus = u.status === 'suspended' ? 'active' : 'suspended';
         return {
           ...u,
           status: nextStatus,
@@ -635,13 +924,37 @@ export const [AppProvider, useApp] = createContextHook(() => {
         };
       }),
     }));
+    void updateFirestoreUserGovernance(target.firebaseUid || target.id, { status: nextStatus });
   }, [updateFreePoolState]);
 
   const updateUserTokenQuota = useCallback((userId: string, quota: number) => {
+    const current = freePoolStateRef.current;
+    const caller = current.users.find(u => u.id === current.currentUserId);
+    const target = current.users.find(u => u.id === userId);
+    if (!caller || !target) return;
+    // Allow Owner to set any quota (including their own), Admins only on regular users
+    const isSelfOwnerQuota =
+      caller.role === 'owner' &&
+      caller.id === target.id &&
+      isVerifiedOwnerIdentity(caller.email, true);
+    if (
+      !isSelfOwnerQuota &&
+      !canModerateGovernanceUser({
+        callerRole: caller.role,
+        callerUserId: caller.id,
+        targetUserId: target.id,
+        targetCurrentRole: target.role,
+      })
+    ) {
+      return;
+    }
+
+    const safeQuota = Math.max(0, Math.min(1_000_000_000, Math.floor(Number(quota) || 0)));
     updateFreePoolState(prev => ({
       ...prev,
-      users: prev.users.map(u => (u.id === userId ? { ...u, tokenQuota: quota } : u)),
+      users: prev.users.map(u => (u.id === userId ? { ...u, tokenQuota: safeQuota } : u)),
     }));
+    void updateFirestoreUserGovernance(target.firebaseUid || target.id, { tokenQuota: safeQuota });
   }, [updateFreePoolState]);
 
   const clearPoolNotifications = useCallback(() => {
@@ -687,14 +1000,14 @@ export const [AppProvider, useApp] = createContextHook(() => {
           if (nextStatus === 'emergency_stop') {
             // Pause key in-place without deleting it!
             updated.isActive = false;
-            updated.emergencyStopReason = `Emergency Auto-Cutoff (Not-Aus) triggered at ${usagePct}% (threshold: ${cutoffPct}%).`;
+            updated.emergencyStopReason = `Emergency Auto-Cutoff triggered at ${usagePct}% (threshold: ${cutoffPct}%).`;
             if (!updated.notifiedEmergencyStop) {
               updated.notifiedEmergencyStop = true;
               newAlerts.unshift({
                 id: uniqueId('notif_'),
                 level: 'critical',
-                title: `EMERGENCY STOP (Not-Aus at ${cutoffPct}%) — Key Paused (Not Deleted)`,
-                message: `Owner Alert: Shared key ${k.maskedKey} (${k.provider.toUpperCase()}) reached ${usagePct}% (${updated.tokensUsed.toLocaleString()} / ${k.tokenLimit.toLocaleString()} tokens). Auto-paused to prevent over-billing. Nothing was deleted; Owner can resume or raise the cutoff anytime.`,
+                title: `Emergency Auto-Cutoff (${cutoffPct}%) — Key Paused`,
+                message: `Owner Alert: Shared key ${k.maskedKey} (${k.provider.toUpperCase()}) reached ${usagePct}% (${updated.tokensUsed.toLocaleString()} / ${k.tokenLimit.toLocaleString()} tokens). Automatically paused to prevent over-billing without deleting the key.`,
                 timestamp: now,
                 read: false,
               });
@@ -1092,6 +1405,12 @@ export const [AppProvider, useApp] = createContextHook(() => {
     AsyncStorage.setItem('ide_memory_md', content).catch(console.log);
   }, []);
 
+  const activePoolUser =
+    freePoolState.users.find(u => u.id === freePoolState.currentUserId) || null;
+  const needsUsernameSetup = Boolean(
+    freePoolState.isAuthenticatedGoogle && activePoolUser && !activePoolUser.usernameSet,
+  );
+
   return {
     settings, updateSettings, isLoaded, learningEnabled: learningActive,
     todos, addTodo, updateTodoItem, deleteTodo, clearAllTodos,
@@ -1103,6 +1422,8 @@ export const [AppProvider, useApp] = createContextHook(() => {
     showSponsorModal, triggerSponsorInteraction, closeSponsorModal,
     // "AI for Free" Pool & Governance
     freePoolState,
+    activePoolUser,
+    needsUsernameSetup,
     togglePoolEnabled,
     shareKeyToPool,
     removePoolKey,
@@ -1111,7 +1432,8 @@ export const [AppProvider, useApp] = createContextHook(() => {
     switchUserIdentity,
     signInWithRealGoogleFirebase,
     signOutRealGoogleFirebase,
-    claimOwnerRole,
+    updateCurrentUsername,
+    refreshFirestoreUsers,
     setUserRole,
     timeoutUser,
     toggleSuspendUser,

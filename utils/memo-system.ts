@@ -8,7 +8,7 @@
 
 import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system';
-import { Project, AppSettings, isLearningEnabled } from '@/types';
+import { AppSettings, isLearningEnabled } from '@/types';
 
 let memoSystemEnabledState = false;
 
@@ -182,7 +182,7 @@ function extractTags(content: string): string[] {
 async function appendToGlobalMemo(memo: Memo): Promise<void> {
   try {
     if (Platform.OS === 'web') {
-      // Web: localStorage nutzen
+      if (typeof localStorage === 'undefined') return;
       const existing = localStorage.getItem('global_memos') || '[]';
       const memos = JSON.parse(existing);
       memos.push(memo);
@@ -223,7 +223,7 @@ async function saveLocalMemo(memo: Memo, projectId?: string): Promise<void> {
     const filePath = `${LOCAL_MEMOS_DIR}${fileName}`;
 
     if (Platform.OS === 'web') {
-      // Web: localStorage
+      if (typeof localStorage === 'undefined') return;
       const key = `local_memo_${projectId}`;
       const existing = localStorage.getItem(key) || '';
       const updated = existing + `\n\n### [${new Date(memo.createdAt).toISOString().split('T')[0]}] ${memo.title}\n${memo.content}`;
@@ -286,6 +286,7 @@ export async function getAllMemos(projectId?: string, learningEnabledOverride?: 
 async function loadGlobalMemos(): Promise<Memo[]> {
   try {
     if (Platform.OS === 'web') {
+      if (typeof localStorage === 'undefined') return [];
       const existing = localStorage.getItem('global_memos') || '[]';
       return JSON.parse(existing);
     } else {
@@ -312,6 +313,7 @@ async function loadGlobalMemos(): Promise<Memo[]> {
 async function loadLocalMemos(projectId: string): Promise<Memo[]> {
   try {
     if (Platform.OS === 'web') {
+      if (typeof localStorage === 'undefined') return [];
       const key = `local_memo_${projectId}`;
       const content = localStorage.getItem(key) || '';
       return parseMemosFromMarkdown(content);
@@ -430,8 +432,7 @@ export async function updateMemo(memoId: string, updates: Partial<Memo>, learnin
   
   allMemos[memoIndex] = updatedMemo;
   
-  // Resave all (not efficient but simple)
-  if (Platform.OS === 'web') {
+  if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
     localStorage.setItem('global_memos', JSON.stringify(allMemos));
   }
   

@@ -38,30 +38,6 @@ const TYPE_CONFIG: Record<AgentTaskType, { icon: typeof Brain; color: string; la
   sub_agent: { icon: Zap, color: IDE.accent, label: 'Sub-agent' },
 };
 
-const TOOL_LABELS: Record<string, string> = {
-  read_file: 'Read File',
-  read_lines: 'Read Lines',
-  write_file: 'Write File',
-  create_file: 'Create File',
-  edit_file: 'Edit File',
-  delete_file: 'Delete File',
-  rename_file: 'Rename File',
-  list_directory: 'List Directory',
-  search_files: 'Search Files',
-  find_replace: 'Find & Replace',
-  create_directory: 'Create Folder',
-  get_project_tree: 'Project Tree',
-  get_file_info: 'File Info',
-  create_todo: 'Create Todo',
-  update_todo: 'Update Todo',
-  add_memo: 'Save Memo',
-  web_search: 'Web Search',
-  web_fetch: 'Fetch Webpage',
-  think: 'Think',
-  task_complete: 'Task Complete',
-  verify_file: 'Verify File',
-};
-
 const AgentTaskCard = React.memo(({ task, index, editable, onUpdate, onRemove, onRetry }: Props) => {
   const { settings } = useApp();
   const learningActive = isLearningEnabled(settings);
@@ -92,7 +68,7 @@ const AgentTaskCard = React.memo(({ task, index, editable, onUpdate, onRemove, o
       duration: 300,
       useNativeDriver: true,
     }).start();
-  }, []);
+  }, [entryAnim]);
 
   useEffect(() => {
     if (task.status === 'running') {
@@ -180,7 +156,6 @@ const AgentTaskCard = React.memo(({ task, index, editable, onUpdate, onRemove, o
   const toolCallCount = allToolCalls.length;
 
   const isRunningThinking = task.status === 'running' && isThinkingType;
-  const isRunningWebSearch = task.status === 'running' && isWebSearchType;
   const liveThinkingContent = isRunningThinking ? (stripMarkdown(task.thinkingContent || task.description || 'Thinking...')) : null;
 
   const webSearchResults = useMemo((): { url: string; title: string; snippet: string }[] => {

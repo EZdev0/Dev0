@@ -1,60 +1,296 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function isAuthenticated() {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
       return request.auth != null;
     }
 
-    function isOwnerUser(userId) {
-      return isAuthenticated() && request.auth.uid == userId;
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
     }
 
-    function isValidUserDoc(data) {
-      return data.keys().hasAll(['id', 'maskedEmail', 'displayName', 'authProvider', 'role', 'status', 'tokenQuota', 'tokensConsumed', 'createdAt', 'lastActiveAt'])
-        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
-        && data.maskedEmail is string && data.maskedEmail.size() <= 120
-        && data.displayName is string && data.displayName.size() <= 120
-        && data.authProvider in ['google', 'local', 'guest']
-        && data.role in ['owner', 'admin', 'user']
-        && data.status in ['active', 'timeout', 'suspended']
-        && data.tokenQuota is number && data.tokenQuota >= 0
-        && data.tokensConsumed is number && data.tokensConsumed >= 0;
+    // Exclusive Single-Owner Lock: ONLY the single verified Owner account can EVER be Owner.
+    function isExclusiveOwner() {
+      return isVerifiedUser() && request.auth.token.email == 'ggjonasgameryt@gmail.com';
     }
 
-    function isValidPoolKeyMeta(data) {
-      return data.keys().hasAll(['id', 'provider', 'model', 'maskedKey', 'ownerUserId', 'targetUserId', 'tokenLimit', 'tokensUsed', 'notifyAtPercent', 'emergencyCutoffEnabled', 'emergencyCutoffPercent', 'isActive', 'status', 'createdAt'])
-        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
-        && data.provider is string && data.provider.size() <= 64
-        && data.model is string && data.model.size() <= 160
-        && data.maskedKey is string && data.maskedKey.size() <= 80
-        && data.ownerUserId is string && data.ownerUserId.size() <= 128
-        && data.targetUserId is string && data.targetUserId.size() <= 128
-        && data.tokenLimit is number && data.tokenLimit >= 0
-        && data.tokensConsumed == null
-        && data.tokensUsed is number && data.tokensUsed >= 0
+    function isSystemAdmin() {
+      return isExclusiveOwner()
+        || (
+          isVerifiedUser()
+          && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+        );
+    }
+
+    function isSelf(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidUsername(name) {
+      return name is string
+        && name.size() >= 2
+        && name.size() <= 32
+        && name.matches('^[a-zA-Z0-9äöüÄÖÜß._\\- ]+$');
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap & Strict Schema Enforcement) ---
+    function isValidUserDoc(data, userId) {
+      return data.keys().hasAll([
+          'id',
+          'maskedEmail',
+          'displayName',
+          'authProvider',
+          'role',
+          'status',
+          'tokenQuota',
+          'tokensConsumed',
+          'createdAt',
+          'lastActiveAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'maskedEmail',
+          'displayName',
+          'username',
+          'usernameSet',
+          'authProvider',
+          'role',
+          'status',
+          'tokenQuota',
+          'tokensConsumed',
+          'createdAt',
+          'lastActiveAt'
+        ])
+        && data.id is string && data.id == userId && isValidId(data.id)
+        && data.maskedEmail is string && data.maskedEmail.size() > 0 && data.maskedEmail.size() <= 120
+        && data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 120
+        && (!('username' in data) || isValidUsername(data.username))
+        && (!('usernameSet' in data) || data.usernameSet is bool)
+        && data.authProvider is string && data.authProvider in ['google', 'local', 'guest']
+        && data.role is string && data.role in ['owner', 'admin', 'user']
+        && data.status is string && data.status in ['active', 'timeout', 'suspended']
+        && data.tokenQuota is number && data.tokenQuota >= 0 && data.tokenQuota <= 1000000000
+        && data.tokensConsumed is number && data.tokensConsumed >= 0 && data.tokensConsumed <= 1000000000
+        && data.createdAt is number && data.createdAt > 0
+        && data.lastActiveAt is number && data.lastActiveAt >= data.createdAt;
+    }
+
+    function isValidPoolKeyMeta(data, keyId) {
+      return data.keys().hasAll([
+          'id',
+          'provider',
+          'model',
+          'maskedKey',
+          'ownerUserId',
+          'targetUserId',
+          'tokenLimit',
+          'tokensUsed',
+          'notifyAtPercent',
+          'emergencyCutoffEnabled',
+          'emergencyCutoffPercent',
+          'isActive',
+          'status',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'provider',
+          'model',
+          'maskedKey',
+          'ownerUserId',
+          'ownerLabel',
+          'targetUserId',
+          'tokenLimit',
+          'tokensUsed',
+          'notifyAtPercent',
+          'emergencyCutoffEnabled',
+          'emergencyCutoffPercent',
+          'isActive',
+          'status',
+          'createdAt'
+        ])
+        && !('rawKey' in data)
+        && !('encodedSecret' in data)
+        && !('tokensConsumed' in data)
+        && data.id is string && data.id == keyId && isValidId(data.id)
+        && data.provider is string && data.provider.size() > 0 && data.provider.size() <= 64
+        && data.model is string && data.model.size() > 0 && data.model.size() <= 160
+        && data.maskedKey is string && data.maskedKey.size() > 0 && data.maskedKey.size() <= 80
+        && data.ownerUserId is string && isValidId(data.ownerUserId)
+        && (!('ownerLabel' in data) || (data.ownerLabel is string && data.ownerLabel.size() <= 120))
+        && data.targetUserId is string && data.targetUserId.size() > 0 && data.targetUserId.size() <= 128
+        && data.tokenLimit is number && data.tokenLimit >= 0 && data.tokenLimit <= 1000000000
+        && data.tokensUsed is number && data.tokensUsed >= 0 && data.tokensUsed <= 1000000000
         && data.notifyAtPercent is number && data.notifyAtPercent >= 1 && data.notifyAtPercent <= 100
         && data.emergencyCutoffEnabled is bool
         && data.emergencyCutoffPercent is number && data.emergencyCutoffPercent >= 5 && data.emergencyCutoffPercent <= 100
         && data.isActive is bool
-        && data.status in ['active', 'warning', 'emergency_stop', 'exhausted', 'expired', 'paused'];
+        && data.status is string && data.status in ['active', 'warning', 'emergency_stop', 'exhausted', 'expired', 'paused']
+        && data.createdAt is number && data.createdAt > 0;
     }
 
+    // --- /users/{userId} (PII Isolation, Custom Usernames & Exclusive Single-Owner Lock) ---
     match /users/{userId} {
-      allow read: if isAuthenticated();
-      allow create: if isOwnerUser(userId) && isValidUserDoc(request.resource.data);
-      allow update: if isOwnerUser(userId) && isValidUserDoc(request.resource.data);
+      allow get: if isValidId(userId) && (isSelf(userId) || isSystemAdmin());
+      allow list: if isVerifiedUser() && (resource.data.id == request.auth.uid || isExclusiveOwner());
+
+      allow create: if isValidId(userId)
+        && isSelf(userId)
+        && isValidUserDoc(incoming(), userId)
+        && incoming().status == 'active'
+        && incoming().tokenQuota == 0
+        && incoming().tokensConsumed == 0
+        && (
+          incoming().role == 'user'
+          || (incoming().role == 'owner' && isExclusiveOwner())
+        );
+
+      allow update: if isValidId(userId)
+        && isVerifiedUser()
+        && isValidUserDoc(incoming(), userId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Action 1: Self profile & custom username update (cannot alter role, status, or quotas)
+          (
+            isSelf(userId)
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'maskedEmail',
+              'displayName',
+              'username',
+              'usernameSet',
+              'lastActiveAt'
+            ])
+          )
+          // Action 2: Exclusive verified owner syncing/bootstrapping their own profile to owner
+          || (
+            isSelf(userId)
+            && isExclusiveOwner()
+            && incoming().role == 'owner'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'maskedEmail',
+              'displayName',
+              'username',
+              'usernameSet',
+              'lastActiveAt',
+              'role'
+            ])
+          )
+          // Action 3: Exclusive owner managing OTHER users (may assign ONLY 'admin' or 'user', NEVER 'owner')
+          || (
+            isExclusiveOwner()
+            && !isSelf(userId)
+            && incoming().role in ['admin', 'user']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'role',
+              'status',
+              'tokenQuota',
+              'tokensConsumed',
+              'lastActiveAt'
+            ])
+          )
+          // Action 4: System admin moderation on regular users only (cannot alter roles, admins, or the owner)
+          || (
+            isSystemAdmin()
+            && !isSelf(userId)
+            && existing().role == 'user'
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'tokenQuota',
+              'lastActiveAt'
+            ])
+          )
+        );
+
       allow delete: if false;
     }
 
+    // --- /poolKeys/{keyId} (Strict Owner-Only Mutations & Scoped Reads) ---
     match /poolKeys/{keyId} {
-      allow read: if isAuthenticated();
-      allow create: if isAuthenticated()
-        && request.resource.data.ownerUserId == request.auth.uid
-        && isValidPoolKeyMeta(request.resource.data);
-      allow update: if isAuthenticated()
-        && (resource.data.ownerUserId == request.auth.uid || request.resource.data.ownerUserId == resource.data.ownerUserId)
-        && isValidPoolKeyMeta(request.resource.data);
-      allow delete: if isAuthenticated() && resource.data.ownerUserId == request.auth.uid;
+      allow get: if isValidId(keyId)
+        && isVerifiedUser()
+        && (
+          resource.data.ownerUserId == request.auth.uid
+          || resource.data.targetUserId == '*'
+          || resource.data.targetUserId == request.auth.uid
+          || isSystemAdmin()
+        );
+
+      allow list: if isVerifiedUser()
+        && (
+          resource.data.ownerUserId == request.auth.uid
+          || resource.data.targetUserId == '*'
+          || resource.data.targetUserId == request.auth.uid
+          || isExclusiveOwner()
+        );
+
+      allow create: if isValidId(keyId)
+        && isVerifiedUser()
+        && isValidPoolKeyMeta(incoming(), keyId)
+        && incoming().ownerUserId == request.auth.uid;
+
+      allow update: if isValidId(keyId)
+        && isVerifiedUser()
+        && isValidPoolKeyMeta(incoming(), keyId)
+        && incoming().id == existing().id
+        && incoming().ownerUserId == existing().ownerUserId
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Action 1: Key owner managing their own shared pool key metadata
+          (
+            existing().ownerUserId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'model',
+              'targetUserId',
+              'tokenLimit',
+              'tokensUsed',
+              'notifyAtPercent',
+              'emergencyCutoffEnabled',
+              'emergencyCutoffPercent',
+              'isActive',
+              'status'
+            ])
+          )
+          // Action 2: Exclusive owner governance override
+          || (
+            isExclusiveOwner()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'targetUserId',
+              'tokenLimit',
+              'tokensUsed',
+              'notifyAtPercent',
+              'emergencyCutoffEnabled',
+              'emergencyCutoffPercent',
+              'isActive',
+              'status'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(keyId)
+        && isVerifiedUser()
+        && (resource.data.ownerUserId == request.auth.uid || isExclusiveOwner());
     }
   }
 }

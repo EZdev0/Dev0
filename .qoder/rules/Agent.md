@@ -7,9 +7,9 @@ globs:
   - "**/*"
 ---
 
-# Dev0 Master Agent Architecture & Core Directives (v1.9)
+# Dev0 Master Agent Architecture & Core Directives (v1.9.1)
 
-**Status:** ACTIVE | **Version:** 1.9.0  
+**Status:** ACTIVE | **Version:** 1.9.1  
 **Autonomy Level:** MAXIMUM
 
 ---
@@ -26,4 +26,4 @@ Every task must follow this mandatory 6-step execution loop:
    - **Normal Chat Mode (`agentMode: false`):** Use `zip_create`, `zip_read`, `draft_agent_plan`, `read_other_chat_messages`, and Memory tools. Never mutate project files directly or spawn background Sub-Agents silently (open the Sub-Agent Floating Modal instead).
    - **Agent Mode (`agentMode: true`):** Read target files completely before writing (`read_file` -> `edit_file` / `write_file`), create Dual Git Restore Points before major refactors, and document Sub-Agent progress inside `.agents/<slug>/`.
 5. **Persist New Engineering Lessons:** Store reusable architectural rules via `create_yaml_skill` (valid `---` YAML frontmatter) or `memory_update` in the Synapse Memory Graph.
-6. **Verify Before Completion:** `npx tsc --noEmit` (0 errors) and `npm test` (92+ tests passing).
+6. **Verify Before Completion:** `npx tsc --noEmit` (0 errors), `npm run lint` (0 errors, 0 warnings), and `npm test` (108 tests passing).

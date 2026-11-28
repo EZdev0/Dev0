@@ -20,6 +20,8 @@ const INTERNAL_PLATFORM_SIGNATURE_PATHS = [
   'components/FreeAIPoolModal.tsx',
 ];
 
+export const LEGACY_GUEST_MIGRATION_KEY = 'dev0_legacy_guest_migrated_v2';
+
 export function getPerUserSandboxStorageKey(userId?: string | null): string {
   const cleanId = (userId || 'guest_local')
     .trim()
@@ -34,6 +36,27 @@ export function getPerUserCurrentProjectKey(userId?: string | null): string {
     .toLowerCase()
     .replace(/[^a-z0-9_-]/g, '_');
   return `dev0_sandbox_current_project_v2_${cleanId || 'guest_local'}`;
+}
+
+/**
+ * Determines strict per-user sandbox isolation rules.
+ * Authenticated users (unique Firebase UIDs) NEVER read from or write to the legacy
+ * global `ide_projects` key, preventing cross-user project leakage on shared browsers.
+ */
+export function resolveSandboxStoragePolicy(userId?: string | null): {
+  isGuestUser: boolean;
+  allowOneTimeLegacyMigration: boolean;
+  sandboxKey: string;
+  currentProjectKey: string;
+} {
+  const normalized = (userId || '').trim();
+  const isGuestUser = !normalized || normalized === 'usr_guest_local' || normalized === 'guest_local';
+  return {
+    isGuestUser,
+    allowOneTimeLegacyMigration: isGuestUser,
+    sandboxKey: getPerUserSandboxStorageKey(userId),
+    currentProjectKey: getPerUserCurrentProjectKey(userId),
+  };
 }
 
 /**

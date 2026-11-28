@@ -20,7 +20,7 @@ import {
   selectActivePoolKeyForUser,
   canViewUserChats,
   canManageUsers,
-  verifyOwnerClaimPassphrase,
+  enforceSingleOwnerRole,
 } from '@/utils/free-ai-pool';
 import {
   buildSubAgentWorkspaceFiles,
@@ -161,10 +161,11 @@ describe('Strict Question Tool Detection & Sub-Agent Floating Window Relay', () 
 });
 
 describe('Free AI Key Pool Multi-Key Rotation, 3-Tier RBAC & Zero-PII Governance', () => {
-  it('masks email addresses and enforces 3-Tier RBAC (Owner vs Admin vs User)', () => {
+  it('masks email addresses, enforces exclusive single-owner lock, and enforces 3-Tier RBAC (Owner vs Admin vs User)', () => {
     expect(maskEmailAddress('developer@example.com')).toBe('de•••r@example.com');
-    expect(verifyOwnerClaimPassphrase('DEV0-OWNER-CLAIM')).toBe(true);
-    expect(verifyOwnerClaimPassphrase('wrong-code')).toBe(false);
+    expect(enforceSingleOwnerRole('owner', 'other@example.com', true, 'google')).toBe('user');
+    expect(enforceSingleOwnerRole('admin', 'other@example.com', true, 'google')).toBe('admin');
+    expect(enforceSingleOwnerRole('owner', 'guest@dev0.local', false, 'guest')).toBe('user');
 
     // Owner can manage users AND view user chat transcripts
     expect(canManageUsers('owner')).toBe(true);

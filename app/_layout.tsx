@@ -12,6 +12,7 @@ import { AgentProvider } from '@/providers/AgentProvider';
 import { IDE } from '@/constants/colors';
 import { SponsorOverlay } from '@/components/SponsorBanner';
 import { FreeAIPoolModal } from '@/components/FreeAIPoolModal';
+import { UsernameSetupModal } from '@/components/UsernameSetupModal';
 import { SubAgentStudioModal } from '@/components/SubAgentStudioModal';
 import TutorialModal from '@/components/TutorialModal';
 import MasterConceptModal from '@/components/MasterConceptModal';
@@ -27,6 +28,8 @@ function GlobalModalsHost() {
     settings,
     updateSettings,
     freePoolState,
+    activePoolUser,
+    needsUsernameSetup,
     showFreePoolModal,
     setShowFreePoolModal,
     togglePoolEnabled,
@@ -37,7 +40,8 @@ function GlobalModalsHost() {
     switchUserIdentity,
     signInWithRealGoogleFirebase,
     signOutRealGoogleFirebase,
-    claimOwnerRole,
+    updateCurrentUsername,
+    refreshFirestoreUsers,
     setUserRole,
     timeoutUser,
     toggleSuspendUser,
@@ -91,12 +95,19 @@ function GlobalModalsHost() {
         onSwitchUserIdentity={switchUserIdentity}
         onSignInWithFirebaseGoogle={signInWithRealGoogleFirebase}
         onSignOutFirebaseGoogle={signOutRealGoogleFirebase}
-        onClaimOwnerRole={claimOwnerRole}
+        onUpdateUsername={updateCurrentUsername}
+        onRefreshUsers={refreshFirestoreUsers}
         onSetUserRole={setUserRole}
         onTimeoutUser={timeoutUser}
         onToggleSuspendUser={toggleSuspendUser}
         onUpdateUserTokenQuota={updateUserTokenQuota}
         onClearNotifications={clearPoolNotifications}
+      />
+      <UsernameSetupModal
+        visible={needsUsernameSetup}
+        user={activePoolUser}
+        onSaveUsername={updateCurrentUsername}
+        onSignOut={signOutRealGoogleFirebase}
       />
       <SubAgentStudioModal
         visible={showSubAgentStudioModal}

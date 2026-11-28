@@ -1141,14 +1141,12 @@ async function callOpenAI(apiKey: string, model: string, messages: ChatMessage[]
     });
   };
 
-  let usedFlattenedTools = false;
   let response = await executeRequest(false);
 
   if (!response.ok) {
     const errorText = await response.text().catch(() => 'Unknown error');
     if (isThoughtSignatureError(response.status, errorText)) {
       console.log('[AI] Detected HTTP 400 thoughtSignature error on OpenAI-compatible endpoint; retrying with flattened tool turns...');
-      usedFlattenedTools = true;
       response = await executeRequest(true);
       if (!response.ok) {
         const retryErrorText = await response.text().catch(() => 'Unknown error');
@@ -1228,22 +1226,20 @@ async function callOpenRouter(apiKey: string, model: string, messages: ChatMessa
       headers: {
         'Content-Type': 'application/json',
         'Authorization': 'Bearer ' + apiKey,
-        'HTTP-Referer': 'https://studio-ide.app',
-        'X-Title': 'Studio Mobile IDE',
+        'HTTP-Referer': 'https://dev0.app',
+        'X-Title': 'Dev0',
       },
       body: JSON.stringify(body),
       signal,
     });
   };
 
-  let usedFlattenedTools = false;
   let response = await executeRequest(false);
 
   if (!response.ok) {
     const errorText = await response.text().catch(() => 'Unknown error');
     if (isThoughtSignatureError(response.status, errorText)) {
       console.log('[AI] Detected HTTP 400 thoughtSignature error on OpenRouter; retrying with flattened tool turns...');
-      usedFlattenedTools = true;
       response = await executeRequest(true);
       if (!response.ok) {
         const retryErrorText = await response.text().catch(() => 'Unknown error');
@@ -1385,14 +1381,12 @@ async function callGemini(apiKey: string, model: string, messages: ChatMessage[]
     });
   };
 
-  let usedFlattenedTools = false;
   let response = await executeRequest(false);
 
   if (!response.ok) {
     const errorText = await response.text().catch(() => 'Unknown error');
     if (isThoughtSignatureError(response.status, errorText)) {
       console.log('[AI] Detected HTTP 400 thoughtSignature error on Gemini; retrying with flattened tool turns...');
-      usedFlattenedTools = true;
       response = await executeRequest(true);
       if (!response.ok) {
         const retryErrorText = await response.text().catch(() => 'Unknown error');

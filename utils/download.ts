@@ -107,7 +107,7 @@ export function generateProjectJson(project: Project): string {
 }
 
 function sanitizeFilename(name: string): string {
-  return name.replace(/[^a-zA-Z0-9_\-\.]/g, '_').toLowerCase();
+  return name.replace(/[^a-zA-Z0-9_.-]/g, '_').toLowerCase();
 }
 
 async function buildZipBlob(project: Project): Promise<Blob> {
@@ -210,13 +210,15 @@ async function downloadNativeZip(project: Project, filename: string): Promise<bo
     if (isAvailable) {
       await Sharing.shareAsync(fileUri, {
         mimeType: 'application/zip',
-        dialogTitle: 'Projekt exportieren',
+        dialogTitle: 'Export Project',
         UTI: 'public.zip-archive',
       });
       console.log('[Download] ZIP shared successfully');
       return true;
     } else {
-      Alert.alert('Hinweis', 'Teilen ist auf diesem Gerät nicht verfügbar.');
+      if (Platform.OS !== 'web' && typeof Alert !== 'undefined') {
+        Alert.alert('Notice', 'Sharing is not available on this device.');
+      }
       return false;
     }
   } catch (e) {
@@ -241,13 +243,15 @@ async function downloadNative(content: string, filename: string, mimeType: strin
     if (isAvailable) {
       await Sharing.shareAsync(fileUri, {
         mimeType,
-        dialogTitle: 'Projekt exportieren',
+        dialogTitle: 'Export Project',
         UTI: filename.endsWith('.json') ? 'public.json' : 'public.plain-text',
       });
       console.log('[Download] Shared successfully');
       return true;
     } else {
-      Alert.alert('Hinweis', 'Teilen ist auf diesem Gerät nicht verfügbar.');
+      if (Platform.OS !== 'web' && typeof Alert !== 'undefined') {
+        Alert.alert('Notice', 'Sharing is not available on this device.');
+      }
       return false;
     }
   } catch (e) {
@@ -257,21 +261,19 @@ async function downloadNative(content: string, filename: string, mimeType: strin
 }
 
 export async function exportProjectAsZip(project: Project): Promise<boolean> {
-  // VALIDIERUNG: Projekt muss existieren
   if (!project) {
-    console.log('[Download] ERROR: Kein Projekt zum Exportieren vorhanden');
-    if (typeof Alert !== 'undefined') {
-      Alert.alert('Export nicht möglich', 'Kein Projekt ausgewählt. Bitte erstelle oder öffne ein Projekt.');
+    console.log('[Download] ERROR: No project selected for export');
+    if (Platform.OS !== 'web' && typeof Alert !== 'undefined') {
+      Alert.alert('Export Unavailable', 'No project selected. Please create or open a project first.');
     }
     return false;
   }
 
-  // VALIDIERUNG: Mindestens eine Datei required
   const allFiles = flattenFiles(project.files);
   if (allFiles.length === 0) {
-    console.log('[Download] ERROR: Projekt hat keine Dateien');
-    if (typeof Alert !== 'undefined') {
-      Alert.alert('Export nicht möglich', 'Das Projekt enthält keine Dateien. Bitte erstelle zuerst Dateien.');
+    console.log('[Download] ERROR: Project has no files to export');
+    if (Platform.OS !== 'web' && typeof Alert !== 'undefined') {
+      Alert.alert('Export Unavailable', 'This project contains no files yet. Create at least one file before exporting.');
     }
     return false;
   }
@@ -284,9 +286,6 @@ export async function exportProjectAsZip(project: Project): Promise<boolean> {
       return downloadWebBlob(blob, filename);
     } catch (e) {
       console.log('[Download] ZIP web export error:', e);
-      if (typeof Alert !== 'undefined') {
-        Alert.alert('Export fehlgeschlagen', 'Ein Fehler ist beim Export aufgetreten: ' + (e as Error).message);
-      }
       return false;
     }
   } else {

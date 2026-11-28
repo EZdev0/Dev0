@@ -7,7 +7,7 @@
  * - Tool-Berechtigungen werden vererbt/eingeschränkt
  */
 
-import { AgentTask, ChatMessage, AIProviderType, PendingToolApproval } from '@/types';
+import { ChatMessage, AIProviderType } from '@/types';
 import { callAI, TOOL_DEFINITIONS } from '@/utils/ai-service';
 
 // Types für Multi-Agenten-System

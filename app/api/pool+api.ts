@@ -26,6 +26,7 @@ import {
   estimateTokensBPE,
   extractActualTokenUsage,
 } from '@/utils/free-ai-pool';
+import { validateOutboundUrl } from '@/utils/url-safety';
 
 interface VaultKeyEntry {
   meta: SharedPoolKey;
@@ -69,7 +70,8 @@ export async function POST(req: Request) {
     const action = String(body?.action || '').trim();
 
     if (action === 'register_key') {
-      const rawKey = String(body?.rawKey || '').trim();
+      const src = body?.key && typeof body.key === 'object' ? body.key : body;
+      const rawKey = String(src?.rawKey || '').trim();
       const placeholderCheck = detectAuthOrKeyPlaceholder(rawKey);
       if (placeholderCheck.isPlaceholder) {
         return Response.json(
@@ -78,36 +80,42 @@ export async function POST(req: Request) {
         );
       }
 
-      const keyId = String(body?.id || genVaultId('pool'));
+      const keyId = String(src?.id || genVaultId('pool'));
       const now = Date.now();
       const durationMinutes =
-        typeof body?.durationMinutes === 'number' && body.durationMinutes > 0
-          ? body.durationMinutes
+        typeof src?.durationMinutes === 'number' && src.durationMinutes > 0
+          ? src.durationMinutes
           : null;
+      const expiresAt =
+        typeof src?.expiresAt === 'number'
+          ? src.expiresAt
+          : durationMinutes
+            ? now + durationMinutes * 60 * 1000
+            : null;
       const notifyAtPercent = Math.min(
         99,
-        Math.max(5, Number(body?.notifyAtPercent) || 40),
+        Math.max(5, Number(src?.notifyAtPercent) || 40),
       );
       const emergencyCutoffEnabled =
-        typeof body?.emergencyCutoffEnabled === 'boolean'
-          ? body.emergencyCutoffEnabled
+        typeof src?.emergencyCutoffEnabled === 'boolean'
+          ? src.emergencyCutoffEnabled
           : true;
       const emergencyCutoffPercent = Math.min(
         100,
-        Math.max(10, Number(body?.emergencyCutoffPercent) || 50),
+        Math.max(10, Number(src?.emergencyCutoffPercent) || 50),
       );
 
       const meta: SharedPoolKey = {
         id: keyId,
-        provider: body?.provider || 'groq',
-        model: body?.model || 'llama-3.3-70b-versatile',
+        provider: src?.provider || 'groq',
+        model: src?.model || 'llama-3.3-70b-versatile',
         maskedKey: maskApiKey(rawKey),
         encodedSecret: `vault_ref_${keyId}`,
         vaultBacked: true,
-        ownerUserId: String(body?.ownerUserId || 'usr_owner'),
-        ownerLabel: maskEmailAddress(String(body?.ownerEmail || 'owner@dev0.auth')),
-        targetUserId: String(body?.targetUserId || '*'),
-        tokenLimit: Math.max(0, Number(body?.tokenLimit) || 0),
+        ownerUserId: String(src?.ownerUserId || 'usr_owner'),
+        ownerLabel: maskEmailAddress(String(src?.ownerEmail || 'owner@dev0.auth')),
+        targetUserId: String(src?.targetUserId || '*'),
+        tokenLimit: Math.max(0, Number(src?.tokenLimit) || 0),
         tokensUsed: 0,
         promptTokensUsed: 0,
         completionTokensUsed: 0,
@@ -118,7 +126,7 @@ export async function POST(req: Request) {
         notifiedEmergency: false,
         notifiedExhausted: false,
         createdAt: now,
-        expiresAt: durationMinutes ? now + durationMinutes * 60 * 1000 : null,
+        expiresAt,
         isActive: true,
         status: 'active',
       };
@@ -130,7 +138,7 @@ export async function POST(req: Request) {
       });
     }
 
-    if (action === 'update_thresholds') {
+    if (action === 'update_thresholds' || action === 'update_key_thresholds') {
       const keyId = String(body?.keyId || '');
       const entry = SERVER_KEY_VAULT.get(keyId);
       if (!entry) {
@@ -200,13 +208,22 @@ export async function POST(req: Request) {
         openrouter: 'https://openrouter.ai/api/v1/chat/completions',
         nvidia: 'https://integrate.api.nvidia.com/v1/chat/completions',
       };
-      const targetUrl = body?.customEndpoint || endpointMap[entry.meta.provider];
-      if (!targetUrl) {
+      const rawTargetUrl = body?.customEndpoint || endpointMap[entry.meta.provider];
+      if (!rawTargetUrl) {
         return Response.json(
           { ok: false, error: `Unsupported vault proxy provider: ${entry.meta.provider}` },
           { status: 400 },
         );
       }
+
+      const urlCheck = validateOutboundUrl(String(rawTargetUrl), { allowLocalLlmPorts: true });
+      if (!urlCheck.safe || !urlCheck.normalizedUrl) {
+        return Response.json(
+          { ok: false, error: urlCheck.reason || 'Blocked target endpoint URL.' },
+          { status: 400 },
+        );
+      }
+      const targetUrl = urlCheck.normalizedUrl;
 
       const upstreamRes = await fetch(targetUrl, {
         method: 'POST',
@@ -265,8 +282,8 @@ export async function POST(req: Request) {
         SERVER_NOTIFICATIONS.unshift({
           id: genVaultId('notif'),
           level: 'critical',
-          title: `EMERGENCY STOP (Not-Aus at ${entry.meta.emergencyCutoffPercent}%): Key Paused & Protected`,
-          message: `Shared key ${entry.meta.maskedKey} (${entry.meta.provider.toUpperCase()}) reached its ${entry.meta.emergencyCutoffPercent}% emergency auto-cutoff (${entry.meta.tokensUsed.toLocaleString()} / ${entry.meta.tokenLimit.toLocaleString()} tokens). Key was automatically paused (NOT deleted) and traffic rotated to the next pool key.`,
+          title: `Emergency Auto-Cutoff (${entry.meta.emergencyCutoffPercent}%): Key Paused & Protected`,
+          message: `Shared key ${entry.meta.maskedKey} (${entry.meta.provider.toUpperCase()}) reached its ${entry.meta.emergencyCutoffPercent}% emergency auto-cutoff (${entry.meta.tokensUsed.toLocaleString()} / ${entry.meta.tokenLimit.toLocaleString()} tokens). Key was automatically paused (not deleted) and traffic rotated to the next pool key.`,
           keyId: entry.meta.id,
           ownerUserId: entry.meta.ownerUserId,
           timestamp: now,

@@ -10,7 +10,7 @@ import {
   ArrowUp, ArrowDown, GripVertical, MessageSquare, FastForward,
 } from 'lucide-react-native';
 import { IDE } from '@/constants/colors';
-import { AgentPlan, AgentTask, AgentTaskType, AgentToolUsage, isLearningTool, isLearningEnabled } from '@/types';
+import { AgentPlan, AgentTask, AgentTaskType, isLearningTool, isLearningEnabled } from '@/types';
 import { useApp } from '@/providers/AppProvider';
 import AgentTaskCard from './AgentTaskCard';
 
@@ -99,15 +99,21 @@ const AgentPlanView = React.memo(({ plan, isExecuting, onExecute, onStop, onDism
   const isRunning = plan?.status === 'executing';
   const isDone = plan?.status === 'completed' || plan?.status === 'error';
 
-  const tasks = plan?.tasks ?? [];
+  const tasks = useMemo(() => plan?.tasks ?? [], [plan?.tasks]);
   const totalCount = tasks.length;
+  const hasAutoCollapsedRef = useRef<boolean>(false);
 
   useEffect(() => {
     setLocalQuestions(clarificationQuestions || []);
   }, [clarificationQuestions]);
 
   useEffect(() => {
-    if (isDone && !collapsed) {
+    if (!isDone) {
+      hasAutoCollapsedRef.current = false;
+      return;
+    }
+    if (!hasAutoCollapsedRef.current) {
+      hasAutoCollapsedRef.current = true;
       const timer = setTimeout(() => setCollapsed(true), 2000);
       return () => clearTimeout(timer);
     }
@@ -832,7 +838,7 @@ function formatFinalResponse(text: string): React.ReactNode {
       const fontSize: number = level === 1 ? 17 : (level === 2 ? 15 : 13);
       const marginTop: number = li > 0 ? 8 : 0;
       elements.push(
-        <Text key={'h' + li} style={[styles.finalHeading, { fontSize, marginTop: li > 0 ? 8 : 0 }]}>
+        <Text key={'h' + li} style={[styles.finalHeading, { fontSize, marginTop }]}>
           {formatInlineFinal(headingText)}
         </Text>
       );

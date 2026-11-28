@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useRef, useMemo } from 'react';
+import { useState, useCallback, useRef, useMemo } from 'react';
 import createContextHook from '@nkzw/create-context-hook';
 import {
   AgentPlan,
@@ -793,7 +793,7 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
     } finally {
       setIsPlanning(false);
     }
-  }, [settings, getApiKey, getFallbackSettings, getProjectTree, memos, todos]);
+  }, [settings, getApiKey, resolveEffectiveProviderAndKey, getFallbackSettings, getProjectTree, memos, todos]);
 
   const updateTaskDetails = useCallback((planId: string, taskId: string, title: string, description: string) => {
     updateTaskInPlan(planId, taskId, task => ({
@@ -1008,13 +1008,13 @@ Investigate all options thoroughly.`;
         updateTaskInPlan(planId, task.id, t => ({
           ...t, status: 'completed', completedAt: Date.now(),
           thinkingContent: response.content || task.description,
-          result: task.taskType === 'thinking' ? 'Analyse abgeschlossen.' : 'Brainstorming abgeschlossen.',
+          result: task.taskType === 'thinking' ? 'Analysis completed.' : 'Brainstorming completed.',
         }));
-      } catch (e: any) {
+      } catch {
         updateTaskInPlan(planId, task.id, t => ({
           ...t, status: 'completed', completedAt: Date.now(),
           thinkingContent: task.description,
-          result: 'Gedankengang abgeschlossen (offline).',
+          result: 'Reasoning completed (offline).',
         }));
       }
       return;
@@ -1256,8 +1256,8 @@ Investigate all options thoroughly.`;
     if (finalStatus === 'error') {
       errorDetail = 'Maximum iterations reached.';
       if (hasToolErrors) {
-        const failedTools = messages.filter(m => m.role === 'tool' && m.content?.startsWith('FEHLER')).map(m => m.toolName).filter(Boolean);
-        errorDetail += ' Fehlgeschlagene Tools: ' + [...new Set(failedTools)].join(', ');
+        const failedTools = messages.filter(m => m.role === 'tool' && (m.content?.startsWith('FEHLER') || m.content?.startsWith('ERROR'))).map(m => m.toolName).filter(Boolean);
+        errorDetail += ' Failed tools: ' + [...new Set(failedTools)].join(', ');
       }
     }
 
@@ -1272,7 +1272,65 @@ Investigate all options thoroughly.`;
       filesDeleted: [...filesDeleted],
       error: errorDetail,
     }));
-  }, [settings, getApiKey, getFallbackSettings, getProjectTree, memos, todos, executeTool, updateTaskInPlan, getFileContent, agentMd, soulMd, identityMd, userMd, memoryMd, getToolPermission]);
+  }, [settings, getApiKey, resolveEffectiveProviderAndKey, recordPoolTokenUsage, customSubAgents, discoveredSkills, getFallbackSettings, getProjectTree, memos, todos, executeTool, updateTaskInPlan, getFileContent, agentMd, soulMd, identityMd, userMd, memoryMd, getToolPermission]);
+
+  // User-Info Auto-Extraction in learning mode (null-safe & strictly guarded)
+  const extractUserInfoIfEnabled = useCallback(async (messages: ChatMessage[]) => {
+    if (!isLearningEnabled(settings)) return;
+
+    const lastUserMessages = messages
+      .filter((m): m is ChatMessage => m !== null && m !== undefined)
+      .filter(m => m.role === 'user')
+      .slice(-5);
+
+    const userContent = lastUserMessages.map(m => typeof m.content === 'string' ? m.content : '').join('\n');
+    if (!userContent.trim()) return;
+
+    const nameMatch = userContent.match(/\bich (?:heiße|bin)\s+(?:der |die )?([A-Z][a-zäöüß]+)/i);
+    const roleMatch = userContent.match(/\b(?:ich bin|als|beruf(?:lich)?|entwickler|programmierer)\s+([^.,\n!]+)/i);
+    const companyMatch = userContent.match(/\b(?:arbeite bei|firma|unternehmen|in\s+firma)\s+([A-Z][a-zA-Zäöüß\s]+)/i);
+
+    let userInfoUpdated = false;
+    let newUserInfo = typeof userMd === 'string' ? userMd : '';
+
+    if (nameMatch && nameMatch[1] && !newUserInfo.toLowerCase().includes('name')) {
+      const extractedName = nameMatch[1].trim();
+      if (extractedName.length > 0 && extractedName.length < 50) {
+        newUserInfo += '\n\n## Name\nUser name: **' + extractedName + '**.';
+        userInfoUpdated = true;
+        console.log('[Agent] Extracted name:', extractedName);
+      }
+    }
+
+    if (roleMatch && roleMatch[0] && !newUserInfo.toLowerCase().includes('rolle') && !newUserInfo.toLowerCase().includes('beruf')) {
+      const roleText = roleMatch[0].trim();
+      if (roleText.length > 5 && roleText.length < 200) {
+        const capitalizedRole = roleText.charAt(0).toUpperCase() + roleText.slice(1);
+        newUserInfo += '\n\n## Role\n' + capitalizedRole + '.';
+        userInfoUpdated = true;
+        console.log('[Agent] Extracted role:', roleText);
+      }
+    }
+
+    if (companyMatch && companyMatch[1] && !newUserInfo.toLowerCase().includes('firma') && !newUserInfo.toLowerCase().includes('unternehmen')) {
+      const extractedCompany = companyMatch[1].trim();
+      if (extractedCompany.length > 2 && extractedCompany.length < 100) {
+        newUserInfo += '\n\n## Organization\nUser works at **' + extractedCompany + '**.';
+        userInfoUpdated = true;
+        console.log('[Agent] Extracted company:', extractedCompany);
+      }
+    }
+
+    if (userInfoUpdated && newUserInfo.trim().length > 0) {
+      setUserMd(newUserInfo);
+      const memoParts = [];
+      if (nameMatch && nameMatch[1]) memoParts.push('Name=' + nameMatch[1]);
+      if (roleMatch && roleMatch[0]) memoParts.push('Role=' + roleMatch[0].slice(0, 30));
+      if (companyMatch && companyMatch[1]) memoParts.push('Organization=' + companyMatch[1]);
+      addMemo('User profile updated: ' + memoParts.join(', '));
+      console.log('[Agent] USER.MD updated successfully');
+    }
+  }, [settings, userMd, setUserMd, addMemo]);
 
   const executePlan = useCallback(async (planId: string) => {
     abortRef.current = false;
@@ -1347,7 +1405,7 @@ Investigate all options thoroughly.`;
           for (const remainingTask of tasksToRun) {
             if (remainingTask.id !== task.id && (remainingTask.status === 'draft' || remainingTask.status === 'pending')) {
               updateTaskInPlan(planId, remainingTask.id, t => ({
-                ...t, status: 'cancelled', error: 'Abgebrochen: Vorheriger Schritt fehlgeschlagen.',
+                ...t, status: 'cancelled', error: 'Cancelled: Previous step failed.',
               }));
             }
           }
@@ -1482,9 +1540,9 @@ Investigate all options thoroughly.`;
 
       let summary = '## Zusammenfassung\n\n';
       summary += '**Auftrag:** ' + currentPlan.userRequest + '\n\n';
-      summary += '**Tasks:** ' + completedCount + '/' + totalTaskCount + ' abgeschlossen\n';
+      summary += '**Tasks:** ' + completedCount + '/' + totalTaskCount + ' completed\n';
       if (hasRealErrors) {
-        summary += '**Fehlgeschlagen:** ' + errorCount + ' Aufgaben\n';
+        summary += '**Failed:** ' + errorCount + ' tasks\n';
       }
 
       const finalStatus = allSucceeded ? 'completed' : (allDone && hasRealErrors) ? 'error' : allDone ? 'completed' : 'error';
@@ -1507,7 +1565,7 @@ Investigate all options thoroughly.`;
         };
       });
 
-      // User-Info Extraction nach Job-Abschluss (nur wenn Lernmodus aktiv)
+      // Extract user info after job completion (only if learning mode is active)
       if (isLearningEnabled(settings)) {
         const allMessages = pTasks.flatMap(t => t.subAgentMessages || []);
         await extractUserInfoIfEnabled(allMessages);
@@ -1518,7 +1576,7 @@ Investigate all options thoroughly.`;
     } finally {
       setIsExecuting(false);
     }
-  }, [updatePlan, updateTaskInPlan, executeSubAgent, addTaskToPlan, getApiKey, settings, getFallbackSettings]);
+  }, [updatePlan, updateTaskInPlan, executeSubAgent, addTaskToPlan, getApiKey, settings, getFallbackSettings, extractUserInfoIfEnabled]);
 
   const stopExecution = useCallback(() => {
     abortRef.current = true;
@@ -1621,7 +1679,7 @@ Investigate all options thoroughly.`;
     try {
       await executeSubAgent(planId, cleanTask);
     } catch (e: any) {
-      updateTaskInPlan(planId, taskId, t => ({ ...t, status: 'error', error: e?.message || 'Fehler' }));
+      updateTaskInPlan(planId, taskId, t => ({ ...t, status: 'error', error: e?.message || 'Failed' }));
     } finally {
       setIsExecuting(false);
       const updatedPlan = plansRef.current.find(p => p.id === planId);
@@ -1634,64 +1692,6 @@ Investigate all options thoroughly.`;
       }
     }
   }, [updatePlan, updateTaskInPlan, executeSubAgent]);
-
-  // User-Info Auto-Extraction im Lernmodus (mit Null Safety & striktem Guard)
-  const extractUserInfoIfEnabled = useCallback(async (messages: ChatMessage[]) => {
-    if (!isLearningEnabled(settings)) return;
-
-    const lastUserMessages = messages
-      .filter((m): m is ChatMessage => m !== null && m !== undefined)
-      .filter(m => m.role === 'user')
-      .slice(-5);
-
-    const userContent = lastUserMessages.map(m => typeof m.content === 'string' ? m.content : '').join('\n');
-    if (!userContent.trim()) return;
-
-    const nameMatch = userContent.match(/\bich (?:heiße|bin)\s+(?:der |die )?([A-Z][a-zäöüß]+)/i);
-    const roleMatch = userContent.match(/\b(?:ich bin|als|beruf(?:lich)?|entwickler|programmierer)\s+([^.,\n!]+)/i);
-    const companyMatch = userContent.match(/\b(?:arbeite bei|firma|unternehmen|in\s+firma)\s+([A-Z][a-zA-Zäöüß\s]+)/i);
-
-    let userInfoUpdated = false;
-    let newUserInfo = typeof userMd === 'string' ? userMd : '';
-
-    if (nameMatch && nameMatch[1] && !newUserInfo.toLowerCase().includes('name')) {
-      const extractedName = nameMatch[1].trim();
-      if (extractedName.length > 0 && extractedName.length < 50) {
-        newUserInfo += '\n\n## Name\nDer Nutzer heißt **' + extractedName + '**.';
-        userInfoUpdated = true;
-        console.log('[Agent] Extracted name:', extractedName);
-      }
-    }
-
-    if (roleMatch && roleMatch[0] && !newUserInfo.toLowerCase().includes('rolle') && !newUserInfo.toLowerCase().includes('beruf')) {
-      const roleText = roleMatch[0].trim();
-      if (roleText.length > 5 && roleText.length < 200) {
-        const capitalizedRole = roleText.charAt(0).toUpperCase() + roleText.slice(1);
-        newUserInfo += '\n\n## Rolle\n' + capitalizedRole + '.';
-        userInfoUpdated = true;
-        console.log('[Agent] Extracted role:', roleText);
-      }
-    }
-
-    if (companyMatch && companyMatch[1] && !newUserInfo.toLowerCase().includes('firma') && !newUserInfo.toLowerCase().includes('unternehmen')) {
-      const extractedCompany = companyMatch[1].trim();
-      if (extractedCompany.length > 2 && extractedCompany.length < 100) {
-        newUserInfo += '\n\n## Firma\nNutzer arbeitet bei **' + extractedCompany + '**.';
-        userInfoUpdated = true;
-        console.log('[Agent] Extracted company:', extractedCompany);
-      }
-    }
-
-    if (userInfoUpdated && newUserInfo.trim().length > 0) {
-      setUserMd(newUserInfo);
-      const memoParts = [];
-      if (nameMatch && nameMatch[1]) memoParts.push('Name=' + nameMatch[1]);
-      if (roleMatch && roleMatch[0]) memoParts.push('Rolle=' + roleMatch[0].slice(0, 30));
-      if (companyMatch && companyMatch[1]) memoParts.push('Firma=' + companyMatch[1]);
-      addMemo('User-Info aktualisiert: ' + memoParts.join(', '));
-      console.log('[Agent] USER.MD updated successfully');
-    }
-  }, [settings, userMd, setUserMd, addMemo]);
 
   const visiblePlans = plans.filter(p => !p.dismissed);
 

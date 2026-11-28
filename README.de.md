@@ -21,8 +21,8 @@ Willkommen bei **Dev0**, einer plattformübergreifenden, selbstlernenden **Auton
    - Getrennte Tabs für **Memory Graph** (auch ohne Projekt nutzbar) und **Project Code Graph** mit **Node Drag & Drop**, **Linksklick-Inspektor**, **Rechtsklick- / Long-Press-Kontextmenü** und **2-Hop Ego-Subgraph Code-Lokalisierung (`localize_code_graph`)**.
 5. **Scoped Multi-Agenten-Schwarm, Live Read-Only Stream & `.agents/<slug>/`-Cron-Workflows:**
    - Konfiguration eigener Sub-Agenten mit **„AI Generate All“**-Sperr-Overlay, Echtzeit-Beobachtung im **Live Read-Only Stream Modal** sowie automatisierte Hintergrund-Abläufe über versteckte `.agents/<slug>/`-Workspaces und `finish_task`-Cron-Trigger.
-6. **Zero-PII Server-Key-Tresor (`/api/pool`), 50-%-Not-Aus & Dual-Git-Restore:**
-   - Serverseitiger API-Key-Tresor mit Anti-Jailbreak-Schutz, echtem Firebase Google Sign-In, 3-Tier RBAC (`owner` / `admin` / `user`), einstellbarer `40-%`-Warnung und automatischem **`50-%`-Not-Aus (*Emergency Stop*) ohne Löschen von Schlüsseln** – kombiniert mit Browser- und Docker-Git-Wiederherstellungspunkten.
+6. **Zero-PII Server-Key-Tresor (`/api/pool`), SSRF-Schutz, Gehärtetes RBAC & Dual-Git-Restore:**
+   - Serverseitiger API-Key-Tresor mit Anti-Jailbreak-Schutz, SSRF-geschützten Server-Routen (`utils/url-safety.ts`), Secret-sicherem Firebase Google Sign-In (`/api/firebase-config`), gehärteten Firestore-Regeln + zeitkonstanter Server-Owner-Verifikation (`/api/owner-verify`), einstellbarer `40-%`-Warnung und automatischem **`50-%`-Auto-Cutoff ohne Löschen von Schlüsseln** – kombiniert mit Browser- und Docker-Git-Wiederherstellungspunkten.
 
 ---
 
@@ -34,10 +34,10 @@ Jedes Verzeichnis verfügt über zweisprachige (**Deutsch & Englisch**) Dokument
 - 📚 **[docs/README.de.md](docs/README.de.md)** | **[docs/README.md](docs/README.md)** — Dokumentations-Zentrum (Systemübersicht, Multi-Agenten-Handbuch, Sicherheits-Audits)
 - 🧩 **[components/README.md](components/README.md)** — UI-Komponenten (`SynapseGraphView`, `ThinkingBlock`, `SubAgentStudioModal`, `MasterConceptModal`, `TutorialModal`)
 - 🧠 **[providers/README.md](providers/README.md)** — State- & Runtime-Provider (`AppProvider`, `ChatProvider`, `AgentProvider`, `ProjectProvider`)
-- 🛠️ **[utils/README.md](utils/README.md)** — Kern-Engines (`ai-service`, `skill-loader`, `synapse-graph`, `free-ai-pool`, `git-restore`, `chat-zip`)
-- 📱 **[app/README.md](app/README.md)** & **[app/api/README.md](app/api/README.md)** — Expo Router Screens & Server-API-Routen (`/api/chat`, `/api/pool`, `/api/sandbox`, `/api/models`, `/api/search`, `/api/fetch`)
+- 🛠️ **[utils/README.md](utils/README.md)** — Kern-Engines (`ai-service`, `url-safety`, `firebase-config`, `skill-loader`, `synapse-graph`, `free-ai-pool`, `git-restore`, `chat-zip`)
+- 📱 **[app/README.md](app/README.md)** & **[app/api/README.md](app/api/README.md)** — Expo Router Screens & Server-API-Routen (`/api/chat`, `/api/pool`, `/api/firebase-config`, `/api/owner-verify`, `/api/sandbox`, `/api/models`, `/api/search`, `/api/fetch`)
 - 📐 **[types/README.md](types/README.md)** & **[constants/README.md](constants/README.md)** — TypeScript-Typen, 46+ Tool-Definitionen & IDE-Farbschema
-- 🧪 **[__tests__/README.md](__tests__/README.md)** & **[scripts/README.md](scripts/README.md)** — 92+ automatisierte Unit-/Integrationstests & Build-Skripte
+- 🧪 **[__tests__/README.md](__tests__/README.md)** & **[scripts/README.md](scripts/README.md)** — 108 automatisierte Unit-/Integrationstests & Build-Skripte
 
 ---
 
@@ -53,7 +53,7 @@ npm run dev
 # 3. Strikte TypeScript-Prüfung (0 Fehler)
 npm run typecheck
 
-# 4. Automatisierte Test-Suite ausführen (92+ Tests)
+# 4. Automatisierte Test-Suite ausführen (108 Tests)
 npm test
 ```
 

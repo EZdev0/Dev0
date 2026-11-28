@@ -54,7 +54,7 @@ export function highlightLine(line: string, language: string): SyntaxToken[] {
       tokens.push({ text: token, color: IDE.keyword });
     } else if (/^[A-Z][a-zA-Z0-9]*$/.test(token) && token.length > 1) {
       tokens.push({ text: token, color: IDE.type });
-    } else if (/^[{}()\[\]<>:;.,=+\-*\/!&|?^~%]$/.test(token)) {
+    } else if (/^[{}()[\]<>:;.,=+\-*/!&|?^~%]$/.test(token)) {
       tokens.push({ text: token, color: IDE.operator });
     } else {
       tokens.push({ text: token, color: IDE.text });

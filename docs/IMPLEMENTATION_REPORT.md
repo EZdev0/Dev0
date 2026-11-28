@@ -1,9 +1,9 @@
-# 📋 Dev0 Engineering Implementation Report (v1.0 → v1.9)
+# 📋 Dev0 Engineering Implementation Report (v1.0 → v1.9.1)
 
 🇬🇧 **English** | 🇩🇪 [Deutsch](IMPLEMENTATION_REPORT.de.md) · [⬅ Back to Documentation Hub](README.md) · [🌐 Master Concept](MASTER_CONCEPT.md)
 
-**Date:** `2026-11-10`  
-**Status:** ✅ All Milestones Completed & Verified (`92+` Automated Tests Passing)
+**Date:** `2026-11-28`  
+**Status:** ✅ All Milestones Completed & Verified (`108` Automated Tests Passing)
 
 ---
 
@@ -32,3 +32,8 @@
 ### 1.6 Interactive 2D Synapse Memory & Codebase Graph (`utils/synapse-graph.ts`, `components/SynapseGraphView.tsx`)
 - Splits the graph into a standalone **Memory Graph** tab and a **Project Code Graph** tab.
 - Supports **Node Drag-and-Drop**, **Left-Click Inspector**, and **Right-Click / Long-Press Context Menu**, plus Codebase & Graph Node search in `Tools -> Search` (with `Dashboard` in Slot 1).
+
+### 1.7 Launch-Readiness Security Hardening, Secret-Safe Firebase & Hook Stability (`v1.9.1`)
+- **Secret-Safe Firebase Resolution (`utils/firebase-config.ts`, `app/api/firebase-config+api.ts`):** Removed static bundling of `firebase-applet-config.json` and enabled seamless runtime loading from environment variables or `/api/firebase-config` across Preview, Netlify, and local development.
+- **Hardened Firestore Rules & Server Owner Verification (`firestore.rules`, `app/api/owner-verify+api.ts`):** Enforced default-deny rules, `email_verified == true`, action-gated updates (`affectedKeys().hasOnly`), corrected `/poolKeys` ownership, and replaced client-side Owner passphrase prefixes with timing-safe server verification.
+- **Outbound SSRF Protection (`utils/url-safety.ts`) & Cross-Platform Reliability:** Guarded `/api/fetch`, `/api/models`, and `/api/pool` against private/metadata IPs and non-HTTP(S) schemes; fixed `/api/pool` payload alignment, React hook dependency closures, Web `localStorage`/`Alert` guards, and ESLint warnings across providers and UI components.

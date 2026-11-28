@@ -4,7 +4,7 @@ import {
   TextInput, KeyboardAvoidingView, Platform, Modal,
 } from 'react-native';
 import {
-  Plus, Trash2, BookOpen,
+  Trash2, BookOpen,
   Search, FolderTree, Zap, Wrench, ChevronRight, ChevronDown,
   Shield, ShieldCheck, ShieldOff, ShieldX, CircleCheck,
   Clock, AlertCircle, Play, RefreshCw, Brain, Globe,

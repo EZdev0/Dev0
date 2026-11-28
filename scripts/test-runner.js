@@ -177,6 +177,9 @@ require('../__tests__/utils/v18-yaml-learning-graph-and-orb.test.ts');
 // 9. Load Secret-Safe Firebase Config & Git Hygiene test
 require('../__tests__/utils/firebase-config-secret-safety.test.ts');
 
+// 10. Load Security Hardening (SSRF, Owner Governance & Firestore Rules Invariants) test
+require('../__tests__/utils/security-ssrf-and-owner.test.ts');
+
 (async () => {
   for (const item of testQueue) {
     if (item.type === 'suite') {

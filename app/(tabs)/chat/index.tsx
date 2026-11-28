@@ -2,14 +2,13 @@ import React, { useState, useCallback, useRef, useMemo, useEffect } from 'react'
 import {
   View, Text, StyleSheet, FlatList, TextInput, TouchableOpacity,
   KeyboardAvoidingView, Platform, ActivityIndicator, Modal, ScrollView,
-  Keyboard, Animated, Dimensions,
+  Keyboard, Animated,
 } from 'react-native';
 import {
   Send, Square, Paperclip, X, FileText, Sparkles, Brain, MessageSquare,
   Zap, Info, Trash2, ChevronRight, ShieldAlert, Check, Ban,
-  FolderOpen, Code, Search, Lightbulb, PenTool, Heart, LayoutDashboard
+  FolderOpen, Code, Search, Lightbulb, PenTool, LayoutDashboard
 } from 'lucide-react-native';
-import WebView from 'react-native-webview';
 import { useRouter } from 'expo-router';
 import { IDE } from '@/constants/colors';
 import { useChat } from '@/providers/ChatProvider';
@@ -28,8 +27,8 @@ export default function ChatScreen() {
   const {
     messages, isLoading, isThinking, thinkingPhase,
     sendMessage, updateDraftPlanOnMessage, proceedWithDraftPlan,
-    stopGeneration, clearChat, lastFallbackInfo,
-    isChatAgentMode, setIsChatAgentMode,
+    stopGeneration, lastFallbackInfo,
+    setIsChatAgentMode,
     pendingApproval, approvePendingTool,
     hasPendingChatQuestions, skipClarificationQuestions: skipChatClarification,
     pendingSubAgentQuestion,
@@ -46,7 +45,7 @@ export default function ChatScreen() {
     createPlan, executePlan, stopExecution, dismissPlan,
     updateTaskDetails, addTaskToPlan, removeTaskFromPlan, reorderTasksInPlan, retryTask,
     plans, pendingToolApproval, approveAgentTool,
-    clarificationQuestions, setClarificationQuestions,
+    clarificationQuestions,
     skipClarificationQuestions, submitClarificationAnswers,
   } = useAgent();
   const { allFilePaths, currentProject, getFileContent } = useProject();
@@ -73,9 +72,9 @@ export default function ChatScreen() {
   const [showWorkflowGraphCard, setShowWorkflowGraphCard] = useState<boolean>(false);
   const [workflowChangeRequest, setWorkflowChangeRequest] = useState<string>('');
   const [cronNameInput, setCronNameInput] = useState<string>('');
-  const [cronTargetSlug, setCronTargetSlug] = useState<string>('auditor');
+  const [cronTargetSlug] = useState<string>('auditor');
   const [cronScheduleInput, setCronScheduleInput] = useState<string>('on_finish:developer');
-  const [cronTaskInput, setCronTaskInput] = useState<string>('Audit modified files and verify rules in .agents/auditor/STATUS.md');
+  const [cronTaskInput] = useState<string>('Audit modified files and verify rules in .agents/auditor/STATUS.md');
 
   const setAgentMode = useCallback((val: boolean | ((prev: boolean) => boolean)) => {
     setAgentModeState(prev => {
@@ -241,10 +240,6 @@ export default function ChatScreen() {
     setShowAttachMenu(false);
   }, [setAgentMode]);
 
-  const handlePaperclipPress = useCallback(() => {
-    setShowAttachMenu(p => !p);
-  }, []);
-
   const handleProceedWithDraftPlan = useCallback(
     async (plan: any) => {
       setAgentMode(true);
@@ -267,7 +262,7 @@ export default function ChatScreen() {
         />
       </View>
     );
-  }, [settings?.hideSponsor, handleProceedWithDraftPlan, updateDraftPlanOnMessage]);
+  }, [handleProceedWithDraftPlan, updateDraftPlanOnMessage]);
 
 
   const hasApiKey = useMemo(() => {
@@ -783,7 +778,7 @@ export default function ChatScreen() {
               <Text style={styles.warningText}>
                 ⚠️ No API key configured.{"\n"}
                 Go to Settings → AI for Free or API Keys.{"\n\n"}
-                💡 Choose &quot;Studio AI ★ Free&quot; or &quot;AI for Free&quot; Pool!
+                Choose &quot;Dev0 AI ★ Free&quot; or &quot;AI for Free&quot; Pool.
               </Text>
             </View>
           )}
@@ -1060,7 +1055,7 @@ export default function ChatScreen() {
           >
             <Zap size={13} color="#fff" />
             <Text style={{ fontSize: 12, fontWeight: '700', color: '#fff' }}>
-              Skip & Start Immediately (Skip)
+              Skip & Start Immediately
             </Text>
           </TouchableOpacity>
         </View>
@@ -1070,7 +1065,7 @@ export default function ChatScreen() {
         <View style={styles.loadingBar}>
           <ActivityIndicator size="small" color={isPlanning ? IDE.accent : IDE.primary} />
           <Text style={styles.loadingText}>
-            {isPlanning ? 'Main agent planning tasks...' : settings?.selectedProvider === 'rork' ? 'Studio AI processing...' : 'AI processing...'}
+            {isPlanning ? 'Main agent planning tasks...' : settings?.selectedProvider === 'rork' ? 'Dev0 AI processing...' : 'AI processing...'}
           </Text>
         </View>
       )}

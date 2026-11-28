@@ -1,9 +1,9 @@
-# 📊 Dev0 System Overview & Architecture Reference (v1.9)
+# 📊 Dev0 System Overview & Architecture Reference (v1.9.1)
 
 🇬🇧 **English** | 🇩🇪 [Deutsch](SYSTEM_OVERVIEW.de.md) · [⬅ Back to Documentation Hub](README.md) · [🌐 Master Concept](MASTER_CONCEPT.md)
 
-**Version:** `v1.9.0` (2026-11-10)  
-**Status:** ✅ Production Ready — **0 TypeScript Errors** | **92+ Automated Tests Passing**  
+**Version:** `v1.9.1` (2026-11-28)  
+**Status:** ✅ Production Ready — **0 TypeScript Errors** | **108 Automated Tests Passing**  
 **Stack:** Expo SDK 54.0 | React Native 0.81 | React 19.1 | TypeScript 5.9 | Firebase Auth & Firestore | Docker Sandboxes
 
 ---
@@ -15,7 +15,7 @@
 2. **Forced Extended Thinking & Animated Reasoning Orb:** Displays **only** the pulsing Reasoning Orb (`isLive && !hasRealReasoning`) before transitioning into a single text-streaming `ThinkingBlock`.
 3. **Extra YAML Learning & `AGENTS.md` Engine:** Supports `.md`, `.yml`, `AGENTS.md`, and `.zip` skill pack uploads, automatic `! CORRUPTED YAML` detection, 1-click **"Fix with AI"** repair, and background vs. custom keyword/phrase triggers with bottom-right `Loaded:` attribution in Chat.
 4. **Interactive 2D Synapse Memory & Codebase Graph:** Placed in `Tools -> Graph` (with `Dashboard` in Slot 1) featuring Node Drag-and-Drop, Left-Click Inspector, Right-Click / Long-Press Context Menu, and 2-hop Ego-Subgraph Code Localization.
-5. **Server-Only Key Vault (`/api/pool`) & 50% Emergency Auto-Cutoff (*Not-Aus*):** Real Firebase Google Sign-In, Zero-PII 3-Tier RBAC (`owner` / `admin` / `user`), anti-jailbreak prompt inspection, 40% warning threshold, and 50% Emergency Stop without key deletion.
+5. **Server-Only Key Vault (`/api/pool`), Outbound SSRF Protection & Hardened RBAC:** Real Firebase Google Sign-In via secret-safe runtime config (`/api/firebase-config`), timing-safe server Owner verification (`/api/owner-verify`), hardened Firestore rules (`email_verified == true` & action-gated updates), outbound URL SSRF guards (`utils/url-safety.ts`), anti-jailbreak prompt inspection, 40% warning threshold, and 50% Emergency Auto-Cutoff without key deletion.
 
 ---
 
@@ -59,7 +59,7 @@
 | **`components/ChatBubble.tsx`** | Custom regex GFM markdown parser, interactive **ZIP Download Graphic Card**, **Execution Plan Graphic Card**, and bottom-right **`Loaded: <Skills / AGENTS.md>`** badge. |
 | **`components/SynapseGraphView.tsx`** | Interactive 2D canvas with separate **Memory Graph** and **Project Code Graph** tabs, **Node Drag-and-Drop**, **Left-Click Inspector**, and **Right-Click / Long-Press Context Menu**. |
 | **`components/SubAgentStudioModal.tsx`** | Visual builder for scoped Sub-Agents plus the **Extra YAML Learning & `AGENTS.md` Engine** (`.md`/`.yml`/`.zip` upload, `! CORRUPTED YAML` badge, 1-click **"Fix with AI"**, and trigger mode selector). |
-| **`components/FreeAIPoolModal.tsx`** | "AI for Free" Shared Key Pool & Zero-PII 3-Tier RBAC Governance UI with Firebase Google Sign-In, custom numeric quota inputs (`0` = Unlimited), `40%`/`50%` *Not-Aus* sliders, and live Owner System Prompt editors. |
+| **`components/FreeAIPoolModal.tsx`** | "AI for Free" Shared Key Pool & Zero-PII 3-Tier RBAC Governance UI with verified Firebase Google Sign-In, server-verified Owner access, custom numeric quota inputs (`0` = Unlimited), `40%`/`50%` Emergency Cutoff controls, and live Owner System Prompt editors. |
 | **`components/MasterConceptModal.tsx`** | Bilingual (**EN / DE**) interactive Master Concept & System Architecture Explorer showcasing all 6 pillars, target personas, and direct feature launchers. |
 | **`components/TutorialModal.tsx`** | Interactive 5-step English System Tutorial guiding users through Chat vs. Agent Mode, YAML Learning, Synapse Graph, Dual Git, and Key Vault safety. |
 
@@ -71,7 +71,7 @@
 # TypeScript strict verification (0 errors)
 npm run typecheck
 
-# Full automated test suite (92+ unit & integration tests)
+# Full automated test suite (108 unit & integration tests)
 npm test
 
 # Static analysis suite

@@ -1,4 +1,4 @@
-# 🌐 Dev0 — Master-Konzept, Vision & Systemarchitektur (v1.9)
+# 🌐 Dev0 — Master-Konzept, Vision & Systemarchitektur (v1.9.1)
 
 🇬🇧 [English](MASTER_CONCEPT.md) | 🇩🇪 **Deutsch** · [⬅ Zurück zum Dokumentations-Index](README.de.md) · [🏠 Haupt-README](../README.de.md)
 
@@ -24,7 +24,7 @@ Aufgebaut auf **Expo SDK 54, React Native 0.81, React 19, TypeScript 5.9 sowie i
 | :--- | :--- | :--- |
 | **01. Kein Kontextverlust (Zero Context Loss)** | Interaktiver 2D-**Synapse Memory Graph** (`utils/synapse-graph.ts`) + BM25 Cross-Chat-Reader (`utils/cross-chat-reader.ts`) + Extra YAML Learning (`utils/skill-loader.ts`). | Die KI behält Architekturentscheidungen, frühere Chat-Lösungen und Projektregeln dauerhaft im Gedächtnis. |
 | **02. Keine ungewollten Dateiänderungen (Zero Unintended Mutation)** | Strikte **wechselseitige Tool-Isolation** zwischen **Normal Chat Mode** (reine `.zip`- & Plan-Karten) und **Agent Mode** (46+ Dateisystem-, Git- und Sub-Agent-Tools). | Beim freien Brainstorming im normalen Chat werden niemals versehentlich Projektdateien überschrieben. |
-| **03. Kein Daten- oder Key-Leak (Zero Credential Exposure)** | **Server-Only Key-Tresor (`/api/pool`)**, Anti-Jailbreak-Prompt-Prüfung, 40-%-Owner-Warnung und **nicht-destruktiver 50-%-Not-Aus (*Emergency Auto-Cutoff*)**. | Teams, Bildungseinrichtungen und Communities können KI-Kontingente sicher teilen, ohne API-Keys preiszugeben. |
+| **03. Kein Daten- oder Key-Leak (Zero Credential Exposure)** | **Server-Only Key-Tresor (`/api/pool`)**, gehärtete Firestore-Regeln, SSRF-Schutz (`utils/url-safety.ts`), Anti-Jailbreak-Prompt-Prüfung, 40-%-Owner-Warnung und **nicht-destruktiver 50-%-Auto-Cutoff**. | Teams, Bildungseinrichtungen und Communities können KI-Kontingente sicher teilen, ohne API-Keys oder interne Endpunkte preiszugeben. |
 | **04. Keine Plattform-Abhängigkeit (Zero Platform Lock-In)** | Native Unterstützung für **iOS, Android, Web (PWA/SSR)** und **Docker-Sandboxes** + **10+ KI-Anbieter** (Cloud-APIs, Keyless-Fallbacks & lokales Ollama / LM Studio). | Softwareentwicklung auf PC, Laptop, Tablet oder Smartphone – sowohl in der Cloud als auch 100 % lokal. |
 
 ---
@@ -53,7 +53,7 @@ Aufgebaut auf **Expo SDK 54, React Native 0.81, React 19, TypeScript 5.9 sowie i
 ### D. Entwickler-Teams, Universitäten, Hackathons & Open-Source-Communities
 - **Herausforderung:** Studierenden, Teammitgliedern oder Community-Nutzern Zugang zu leistungsstarken KI-Modellen ermöglichen, ohne Klartext-API-Keys herauszugeben oder unkontrollierte Kosten zu riskieren.
 - **Wie Dev0 dies löst:**
-  - **„AI for Free“ Shared Key Pool & Zero-PII 3-Tier RBAC:** Owner und Admins hinterlegen geteilte API-Schlüssel sicher im Server-Tresor (`/api/pool`) mit Token-/Zeitlimits und optionaler `User ID`-Bindung – geschützt durch maskierte E-Mail-Adressen (`j***s@gmail.com`), echtes Firebase Google Sign-In, einstellbare `40-%`-Warnungen und einen automatischen `50-%`-Not-Aus (*Emergency Stop*), der Schlüssel pausiert, **ohne sie jemals zu löschen**.
+  - **„AI for Free“ Shared Key Pool & Zero-PII 3-Tier RBAC:** Owner und Admins hinterlegen geteilte API-Schlüssel sicher im Server-Tresor (`/api/pool`) mit Token-/Zeitlimits und optionaler `User ID`-Bindung – geschützt durch maskierte E-Mail-Adressen (`j***s@gmail.com`), Secret-sicheres Firebase Google Sign-In (`/api/firebase-config`), serverseitige Owner-Verifikation (`/api/owner-verify`), einstellbare `40-%`-Warnungen und einen automatischen `50-%`-Auto-Cutoff, der Schlüssel pausiert, **ohne sie jemals zu löschen**.
 
 ---
 
@@ -61,7 +61,7 @@ Aufgebaut auf **Expo SDK 54, React Native 0.81, React 19, TypeScript 5.9 sowie i
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────────────┐
-│                       DEV0 MASTER-SYSTEMARCHITEKTUR (v1.9)                         │
+│                      DEV0 MASTER-SYSTEMARCHITEKTUR (v1.9.1)                        │
 ├─────────────────────────────────────────┬──────────────────────────────────────────┤
 │  1. DUAL-MODE INTELLIGENZ-ENGINE        │  2. EXTENDED THINKING & ORB-STREAMING    │
 │  • Normaler Chat-Modus:                 │  • Erzwungenes <think>...</think>        │
@@ -132,7 +132,8 @@ Direkt erreichbar über **`Tools -> Graph`** (Slot 4) oder die Projekt-Kopfzeile
 
 ### Pfeiler 6: Zero-PII Server-Key-Tresor, 50-%-Not-Aus & Dual-Git-Restore
 - **Server-Only Key-Tresor (`/api/pool`):** Geteilte API-Schlüssel liegen geschützt im Server-Tresor, werden in der UI maskiert (`gsk_••••••••••••9a1f`), gegen Prompt-Jailbreaks geprüft (`inspectPromptForKeyJailbreak`) und bei `max_tokens` hart begrenzt (`clampMaxTokensForPoolKey`).
-- **Einstellbare 40-%-Warnung & 50-%-Not-Aus ohne Löschen:** Der Owner legt fest, ab wann gewarnt wird (Standard `40 %`) und wann der automatische Not-Aus greift (Standard `50 %`). Bei Erreichen wechselt der Schlüssel auf `status: 'emergency_stop'` (`isActive: false`), **ohne gelöscht zu werden**, und rotiert nahtlos zum nächsten aktiven Schlüssel.
+- **Einstellbare 40-%-Warnung & 50-%-Auto-Cutoff ohne Löschen:** Der Owner legt fest, ab wann gewarnt wird (Standard `40 %`) und wann der automatische Cutoff greift (Standard `50 %`). Bei Erreichen wechselt der Schlüssel auf `status: 'emergency_stop'` (`isActive: false`), **ohne gelöscht zu werden**, und rotiert nahtlos zum nächsten aktiven Schlüssel.
+- **Gehärtete Firestore-Regeln & Ausgehender SSRF-Schutz:** Least-Privilege-Firestore-Regeln erzwingen `email_verified == true`, aktionsbasierte Profil-Updates und strikte Eigentümer-Prüfungen für Pool-Keys, während `utils/url-safety.ts` private Netze, Loopback- und Cloud-Metadaten-Ziele auf `/api/fetch`, `/api/models` und `/api/pool` zuverlässig blockiert.
 - **Keyless-Fallback-Kaskade:** Auch ohne hinterlegten API-Key bleibt Dev0 dank Rork-Retry (`2x` Backoff) -> Pollinations AI (`openai`) sowie der 4-stufigen `web_search`- und 3-stufigen `web_fetch`-Kaskade voll einsatzfähig.
 - **Dual-Git & Restore Points (`utils/git-restore.ts`):** Kombiniert sofortige Browser-Snapshots mit echten Git-Commits im isolierten Docker-Sandbox-Backend (`/api/sandbox`).
 
@@ -142,7 +143,7 @@ Direkt erreichbar über **`Tools -> Graph`** (Slot 4) oder die Projekt-Kopfzeile
 
 Dev0 wurde als **nachhaltige, zukunftssichere Referenzplattform** für KI-gestützte Softwareentwicklung konzipiert:
 1. **Demokratisierung autonomer KI-Entwicklung:** Durch die Kombination aus Keyless-Fallback, sicher verwaltetem Shared Key Pool (`/api/pool`) und nativer Unterstützung lokaler Modelle (Ollama / LM Studio) macht Dev0 modernste Multi-Agenten-Entwicklung für jeden zugänglich.
-2. **Geprüfte Produktionsreife:** Abgesichert durch **92+ automatisierte Unit- und Integrationstests** (`npm test`), fehlerfreie TypeScript-Kompilierung (`npx tsc --noEmit`) und dreifache statische Code-Analyse (`ESLint`, `Biome`, `Oxlint`).
+2. **Geprüfte Produktionsreife:** Abgesichert durch **108 automatisierte Unit- und Integrationstests** (`npm test`), fehlerfreie TypeScript-Kompilierung (`npx tsc --noEmit`) und saubere statische Code-Analyse (`ESLint`, `Biome`, `Oxlint`).
 3. **Offenes Skill-Ökosystem:** Über `.zip`-Skill-Pakete und standardisierte `AGENTS.md`-Verträge können Unternehmen, Forschungsgruppen und Open-Source-Communities eigene domänenspezifische Engineering-Skills (Cloud, Security, WebGL, Mobile, Data Science) direkt für Dev0 bereitstellen.
 
 ---

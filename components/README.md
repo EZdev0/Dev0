@@ -1,4 +1,4 @@
-# 🧩 UI Components (`components/README.md`) — EN / DE (v1.9)
+# 🧩 UI Components (`components/README.md`) — EN / DE (v1.9.1)
 
 🇬🇧 **English** | 🇩🇪 **Deutsch (unten)** · [⬅ Main README](../README.md) · [🌐 Master Concept](../docs/MASTER_CONCEPT.md)
 
@@ -6,7 +6,7 @@
 
 ## 🇬🇧 English Overview
 
-This directory contains all reusable React Native / Expo UI components powering **Dev0 v1.9**:
+This directory contains all reusable React Native / Expo UI components powering **Dev0 v1.9.1**:
 
 | Component | Purpose & Key Capabilities |
 | :--- | :--- |
@@ -15,7 +15,7 @@ This directory contains all reusable React Native / Expo UI components powering 
 | **`SynapseGraphView.tsx`** | Interactive 2D canvas with separate **Memory Graph** and **Project Code Graph** tabs, **Node Drag-and-Drop**, **Left-Click Inspector**, and **Right-Click / Long-Press Context Menu**. |
 | **`SubAgentStudioModal.tsx`** | Scoped Sub-Agent builder + **Extra YAML Learning & `AGENTS.md` Engine** (`.md`/`.yml`/`.zip` upload, `! CORRUPTED YAML` detection, 1-click **"Fix with AI"**, and trigger mode configuration). |
 | **`SubAgentFloatingQuestionModal.tsx`** | Floating Sub-Agent Q&A relay with the **"AI Generate All"** button and diagonal striped lock overlay. |
-| **`FreeAIPoolModal.tsx`** | "AI for Free" Shared Key Pool & Zero-PII 3-Tier RBAC Governance UI with Firebase Google Sign-In, `40%` warning / `50%` *Not-Aus* sliders, and live Owner System Prompt editors. |
+| **`FreeAIPoolModal.tsx`** | "AI for Free" Shared Key Pool & Zero-PII 3-Tier RBAC Governance UI with verified Firebase Google Sign-In, server-verified Owner access, `40%` warning / `50%` Emergency Cutoff controls, and live Owner System Prompt editors. |
 | **`MasterConceptModal.tsx`** | Interactive bilingual (**EN / DE**) Master Concept & System Architecture Showcase modal. |
 | **`TutorialModal.tsx`** | Interactive 5-step English System Tutorial covering Dual-Mode Chat, YAML Learning, Synapse Graph, Dual Git, and Key Vault safety. |
 | **`AgentPlanView.tsx` & `AgentTaskCard.tsx`** | Hierarchical 25-step execution plan viewer with long-press reordering, semantic node badges, and "Skip & Start Immediately" action. |
@@ -25,7 +25,7 @@ This directory contains all reusable React Native / Expo UI components powering 
 
 ## 🇩🇪 Deutsche Übersicht
 
-Dieses Verzeichnis enthält alle wiederverwendbaren React Native / Expo UI-Komponenten von **Dev0 v1.9**:
+Dieses Verzeichnis enthält alle wiederverwendbaren React Native / Expo UI-Komponenten von **Dev0 v1.9.1**:
 
 - **`ThinkingBlock.tsx`**: Zeigt beim Warten auf erste Denk-Tokens (`isLive && !hasRealReasoning`) **nur** den **Animated Reasoning Orb** und wechselt bei Text-Streaming in **genau eine Denkbox**.
 - **`ChatBubble.tsx`**: GFM-Markdown-Renderer, interaktive **ZIP-Download-Grafikkarte**, **Execution Plan Card** und **`Loaded: <Skills / AGENTS.md>`**-Badge unten rechts.

@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useRef, useMemo } from 'react';
+import { useState, useCallback, useRef, useMemo } from 'react';
 import createContextHook from '@nkzw/create-context-hook';
 import {
   ChatMessage,
@@ -35,7 +35,6 @@ import {
 } from '@/utils/synapse-graph';
 import {
   discoverYamlSkills,
-  buildActiveSkillsPromptBlock,
   matchActiveSkillsForTurn,
   isFileAllowedForSubAgent,
   createAndValidateYamlSkillFile,
@@ -137,7 +136,6 @@ export const [ChatProvider, useChat] = createContextHook(() => {
     addUploadedSkills,
     subAgentWorkflow,
     updateSubAgentWorkflow,
-    togglePauseSubAgent,
     addSubAgentCronJob,
   } = useApp();
 
@@ -1497,7 +1495,6 @@ export const [ChatProvider, useChat] = createContextHook(() => {
       deleteMemo,
       memos,
       checkToolPermission,
-      getToolPermission,
       agentMd,
       soulMd,
       identityMd,
@@ -1510,9 +1507,9 @@ export const [ChatProvider, useChat] = createContextHook(() => {
       setMemoryMd,
       subAgentWorkflow,
       updateSubAgentWorkflow,
-      togglePauseSubAgent,
       addSubAgentCronJob,
       appendSubAgentTranscriptMessage,
+      addUploadedSkills,
     ],
   );
 
@@ -1864,6 +1861,7 @@ export const [ChatProvider, useChat] = createContextHook(() => {
       resolveEffectiveProviderAndKey,
       recordPoolTokenUsage,
       discoveredSkills,
+      skillTriggerOverrides,
       customSubAgents,
       getFallbackSettings,
       getFileContent,
@@ -1872,11 +1870,6 @@ export const [ChatProvider, useChat] = createContextHook(() => {
       todos,
       executeManualTool,
       getToolPermission,
-      agentMd,
-      soulMd,
-      identityMd,
-      userMd,
-      memoryMd,
     ],
   );
 

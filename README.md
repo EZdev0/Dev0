@@ -21,8 +21,8 @@ Welcome to **Dev0**, a cross-platform, self-evolving **Autonomous AI Software En
    - Separate **Memory Graph** (works with or without an active project) and **Project Code Graph** tabs featuring **Node Drag-and-Drop**, **Left-Click Inspector**, **Right-Click / Long-Press Context Menu**, and **2-Hop Ego-Subgraph Code Localization (`localize_code_graph`)**.
 5. **Scoped Multi-Agent Swarm, Live Read-Only Stream & `.agents/<slug>/` Cron Workflows:**
    - Configure custom glob-scoped Sub-Agents with the **"AI Generate All"** striped lock button, watch running Sub-Agents in a **Live Read-Only Stream Modal**, and automate recurring workflows via hidden `.agents/<slug>/` workspaces and `finish_task` Cron triggers.
-6. **Zero-PII Server Key Vault (`/api/pool`), 50% Emergency Auto-Cutoff (*Not-Aus*) & Dual Git Restore:**
-   - Server-side API key vault with anti-jailbreak prompt inspection, real Firebase Google Sign-In, 3-Tier RBAC (`owner` / `admin` / `user`), configurable `40%` warning alerts, and an automatic `50%` **Emergency Stop (*Not-Aus*)** that pauses keys **without deleting them**—paired with Browser + Docker Dual Git Restore Points.
+6. **Zero-PII Server Key Vault (`/api/pool`), SSRF Protection, Hardened RBAC & Dual Git Restore:**
+   - Server-side API key vault with anti-jailbreak prompt inspection, SSRF-protected outbound routes (`utils/url-safety.ts`), secret-safe Firebase Google Sign-In (`/api/firebase-config`), hardened Firestore Rules + timing-safe server Owner verification (`/api/owner-verify`), configurable `40%` warning alerts, and an automatic `50%` **Emergency Auto-Cutoff** that pauses keys **without deleting them**—paired with Browser + Docker Dual Git Restore Points.
 
 ---
 
@@ -34,10 +34,10 @@ Every directory contains bilingual (**English & German**) documentation:
 - 📚 **[docs/README.md](docs/README.md)** | **[docs/README.de.md](docs/README.de.md)** — Complete Documentation Hub (System Overview, Multi-Agent Guide, Audit Reports)
 - 🧩 **[components/README.md](components/README.md)** — UI Components (`SynapseGraphView`, `ThinkingBlock`, `SubAgentStudioModal`, `MasterConceptModal`, `TutorialModal`)
 - 🧠 **[providers/README.md](providers/README.md)** — State & Runtime Providers (`AppProvider`, `ChatProvider`, `AgentProvider`, `ProjectProvider`)
-- 🛠️ **[utils/README.md](utils/README.md)** — Core Engines (`ai-service`, `skill-loader`, `synapse-graph`, `free-ai-pool`, `git-restore`, `chat-zip`)
-- 📱 **[app/README.md](app/README.md)** & **[app/api/README.md](app/api/README.md)** — Expo Router Screens & Server API Routes (`/api/chat`, `/api/pool`, `/api/sandbox`, `/api/models`, `/api/search`, `/api/fetch`)
+- 🛠️ **[utils/README.md](utils/README.md)** — Core Engines (`ai-service`, `url-safety`, `firebase-config`, `skill-loader`, `synapse-graph`, `free-ai-pool`, `git-restore`, `chat-zip`)
+- 📱 **[app/README.md](app/README.md)** & **[app/api/README.md](app/api/README.md)** — Expo Router Screens & Server API Routes (`/api/chat`, `/api/pool`, `/api/firebase-config`, `/api/owner-verify`, `/api/sandbox`, `/api/models`, `/api/search`, `/api/fetch`)
 - 📐 **[types/README.md](types/README.md)** & **[constants/README.md](constants/README.md)** — TypeScript Contracts, 46+ Tool Schemas & IDE Theme Tokens
-- 🧪 **[__tests__/README.md](__tests__/README.md)** & **[scripts/README.md](scripts/README.md)** — 92+ Automated Unit/Integration Tests & Build Patching Scripts
+- 🧪 **[__tests__/README.md](__tests__/README.md)** & **[scripts/README.md](scripts/README.md)** — 108 Automated Unit/Integration Tests & Build Patching Scripts
 
 ---
 
@@ -53,7 +53,7 @@ npm run dev
 # 3. Run TypeScript Strict Typecheck (0 errors)
 npm run typecheck
 
-# 4. Run the Full Automated Test Suite (92+ tests)
+# 4. Run the Full Automated Test Suite (108 tests)
 npm test
 ```
 

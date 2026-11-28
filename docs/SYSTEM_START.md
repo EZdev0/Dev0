@@ -14,7 +14,8 @@ npm install
 # Start Web & Expo API Server on http://localhost:3000
 npm run dev
 ```
-- Serves the full Expo Router web application and all server-side API routes (`/api/chat`, `/api/pool`, `/api/sandbox`, `/api/models`, `/api/search`, `/api/fetch`) on **`http://localhost:3000`**.
+- Serves the full Expo Router web application and all server-side API routes (`/api/chat`, `/api/pool`, `/api/sandbox`, `/api/models`, `/api/search`, `/api/fetch`, `/api/firebase-config`, `/api/owner-verify`) on **`http://localhost:3000`**.
+- Configure Firebase Auth without committing secrets by setting `FIREBASE_CONFIG_JSON` (or individual `FIREBASE_*` / `EXPO_PUBLIC_FIREBASE_*` variables) and optionally `OWNER_CLAIM_PASSPHRASE` as documented in `.env.example`.
 
 ### Option B: Android & iOS Native Development
 ```bash
@@ -63,7 +64,7 @@ docker compose -f docker-compose.sandbox.yml up -d --build
 # 1. TypeScript strict check (must exit with 0 errors)
 npm run typecheck
 
-# 2. Automated unit & integration tests (92+ tests)
+# 2. Automated unit & integration tests (108 tests)
 npm test
 
 # 3. Export static Web & API bundle (runs scripts/patch-modules.js automatically)

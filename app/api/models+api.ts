@@ -1,3 +1,5 @@
+import { validateOutboundUrl } from '@/utils/url-safety';
+
 export async function POST(req: Request): Promise<Response> {
   try {
     const body = await req.json().catch(() => ({}));
@@ -8,17 +10,15 @@ export async function POST(req: Request): Promise<Response> {
       return Response.json({ data: [] }, { status: 200 });
     }
 
-    let base = rawEndpoint;
-    if (base.startsWith('ttps://')) base = 'https://' + base.slice(7);
-    else if (base.startsWith('ttp://')) base = 'http://' + base.slice(6);
-    if (!base.startsWith('http://') && !base.startsWith('https://')) {
-      base = 'https://' + base;
+    const urlCheck = validateOutboundUrl(rawEndpoint, { allowLocalLlmPorts: true });
+    if (!urlCheck.safe || !urlCheck.normalizedUrl) {
+      return Response.json(
+        { error: urlCheck.reason || 'Blocked or invalid endpoint URL', data: [] },
+        { status: 400 },
+      );
     }
 
-    const parsed = new URL(base);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return Response.json({ error: 'Invalid URL protocol' }, { status: 400 });
-    }
+    const base = urlCheck.normalizedUrl;
 
     const modelsUrl = base
       .replace(/\/v1\/chat\/completions\/?$/i, '')

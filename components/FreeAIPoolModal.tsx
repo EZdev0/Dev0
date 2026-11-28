@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   View,
   Text,
@@ -9,6 +9,7 @@ import {
   TextInput,
   Switch,
 } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
 import {
   Sparkles,
   Key,
@@ -22,11 +23,14 @@ import {
   CheckCircle,
   AlertTriangle,
   Lock,
-  UserCheck,
   Ban,
   MessageSquare,
   Globe,
   Terminal,
+  Copy,
+  Check,
+  RefreshCw,
+  Fingerprint,
 } from 'lucide-react-native';
 import { IDE } from '@/constants/colors';
 import { AI_PROVIDERS, AIProviderType, AppSettings } from '@/types';
@@ -35,10 +39,15 @@ import {
   SharedPoolKey,
   GovernanceUser,
   GovernanceRole,
+  USERNAME_MAX_LENGTH,
+  createGuestUser,
   evaluatePoolKeyStatus,
   maskEmailAddress,
   canManageUsers,
+  canModerateGovernanceUser,
   canViewUserChats,
+  getUserDisplayLabel,
+  validateUsername,
   detectAuthOrKeyPlaceholder,
 } from '@/utils/free-ai-pool';
 
@@ -72,17 +81,17 @@ interface FreeAIPoolModalProps {
       isActive?: boolean;
     },
   ) => void;
-  onSwitchUserIdentity: (
+  onSwitchUserIdentity?: (
     email: string,
     displayName: string,
     authProvider?: 'google' | 'local',
-    ownerPassphrase?: string,
   ) => void;
-  onSignInWithFirebaseGoogle?: (
-    ownerPassphrase?: string,
-  ) => Promise<{ success: boolean; message: string }>;
+  onSignInWithFirebaseGoogle?: () => Promise<{ success: boolean; message: string }>;
   onSignOutFirebaseGoogle?: () => Promise<void>;
-  onClaimOwnerRole?: (passphrase: string) => boolean;
+  onUpdateUsername?: (
+    username: string,
+  ) => Promise<{ success: boolean; message: string; username?: string }>;
+  onRefreshUsers?: () => Promise<void>;
   onSetUserRole?: (userId: string, role: GovernanceRole) => void;
   onTimeoutUser: (userId: string, minutes: number | null) => void;
   onToggleSuspendUser: (userId: string, reason?: string) => void;
@@ -101,10 +110,10 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
   onRemovePoolKey,
   onTogglePoolKeyActive,
   onUpdatePoolKeyThresholds,
-  onSwitchUserIdentity,
   onSignInWithFirebaseGoogle,
   onSignOutFirebaseGoogle,
-  onClaimOwnerRole,
+  onUpdateUsername,
+  onRefreshUsers,
   onSetUserRole,
   onTimeoutUser,
   onToggleSuspendUser,
@@ -126,11 +135,12 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
   const [shareEmergencyCutoffPercent, setShareEmergencyCutoffPercent] = useState<number>(50);
   const [formFeedback, setFormFeedback] = useState<string | null>(null);
 
-  // Google Sign-In & Owner Claim State
-  const [loginEmail, setLoginEmail] = useState<string>('');
-  const [loginName, setLoginName] = useState<string>('');
-  const [ownerClaimCode, setOwnerClaimCode] = useState<string>('');
+  // Account Profile, Username & Governance State
   const [authFeedback, setAuthFeedback] = useState<string | null>(null);
+  const [usernameDraft, setUsernameDraft] = useState<string>('');
+  const [isSavingUsername, setIsSavingUsername] = useState<boolean>(false);
+  const [copiedUserId, setCopiedUserId] = useState<string | null>(null);
+  const [isRefreshingUsers, setIsRefreshingUsers] = useState<boolean>(false);
   const [inspectingUserChat, setInspectingUserChat] = useState<GovernanceUser | null>(null);
   const [customQuotaDrafts, setCustomQuotaDrafts] = useState<Record<string, string>>({});
   const [systemPromptDraft, setSystemPromptDraft] = useState<string>(
@@ -143,16 +153,46 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
     settings?.customChatModePrompt || '',
   );
 
+  // Safe Guest fallback — NEVER fall back to poolState.users[0] (prevents privilege retention on sign-out)
   const currentUser = useMemo(
     () =>
       poolState.users.find(u => u.id === poolState.currentUserId) ||
-      poolState.users[0],
+      createGuestUser(),
     [poolState.users, poolState.currentUserId],
   );
 
-  const userRole: GovernanceRole = currentUser?.role || 'user';
+  const userRole: GovernanceRole = currentUser.role || 'user';
   const isOwner = userRole === 'owner';
   const isAdminOrOwner = canManageUsers(userRole);
+  const currentDisplayLabel = getUserDisplayLabel(currentUser);
+
+  // Keep Owner prompt drafts synchronized whenever modal opens or settings hydrate asynchronously
+  useEffect(() => {
+    if (visible) {
+      setSystemPromptDraft(settings?.customSystemPrompt || '');
+      setPlannerPromptDraft(settings?.customPlannerPrompt || '');
+      setChatPromptDraft(settings?.customChatModePrompt || '');
+    }
+  }, [
+    visible,
+    settings?.customSystemPrompt,
+    settings?.customPlannerPrompt,
+    settings?.customChatModePrompt,
+  ]);
+
+  // Keep editable username draft synchronized with active user
+  useEffect(() => {
+    if (visible) {
+      setUsernameDraft(currentUser.username || (currentUser.usernameSet ? currentDisplayLabel : ''));
+    }
+  }, [visible, currentUser.id, currentUser.username, currentUser.usernameSet, currentDisplayLabel]);
+
+  // Auto-load Firestore user directory for the Exclusive Owner when opening Governance tab
+  useEffect(() => {
+    if (visible && activeTab === 'admin' && isOwner && onRefreshUsers) {
+      void onRefreshUsers();
+    }
+  }, [visible, activeTab, isOwner, onRefreshUsers]);
 
   const visibleDebugLogs = useMemo(() => {
     const allLogs = poolState.chatDebugLogs || [];
@@ -195,59 +235,63 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
     setShareRawKey('');
     setShowAddKeyForm(false);
     setFormFeedback(
-      `Key encrypted in Server Vault (/api/pool). Notify at ${shareNotifyPercent}%, Emergency Auto-Cutoff (Not-Aus) at ${shareEmergencyCutoffEnabled ? shareEmergencyCutoffPercent + '%' : 'OFF'}.`,
+      `Key saved to Server Vault. Alert at ${shareNotifyPercent}%, Emergency Auto-Cutoff at ${shareEmergencyCutoffEnabled ? shareEmergencyCutoffPercent + '%' : 'OFF'}.`,
     );
     setTimeout(() => setFormFeedback(null), 4000);
   };
 
   const handleFirebaseGooglePopupSignIn = async () => {
-    if (onSignInWithFirebaseGoogle) {
-      setAuthFeedback('Opening real Firebase Google Sign-In...');
-      const res = await onSignInWithFirebaseGoogle(ownerClaimCode.trim() || undefined);
-      setAuthFeedback(res.message);
-      if (res.success) {
-        setOwnerClaimCode('');
+    if (!onSignInWithFirebaseGoogle) {
+      setAuthFeedback('Google Sign-In is currently unavailable.');
+      return;
+    }
+    setAuthFeedback('Opening Google Sign-In...');
+    const res = await onSignInWithFirebaseGoogle();
+    setAuthFeedback(res.message);
+    setTimeout(() => setAuthFeedback(null), 5000);
+  };
+
+  const handleCopyUserId = async (idToCopy: string) => {
+    try {
+      await Clipboard.setStringAsync(idToCopy);
+    } catch {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(idToCopy).catch(() => {});
       }
-      setTimeout(() => setAuthFeedback(null), 5000);
-      return;
     }
-    handleGoogleSignIn();
+    setCopiedUserId(idToCopy);
+    setTimeout(() => setCopiedUserId(prev => (prev === idToCopy ? null : prev)), 2000);
   };
 
-  const handleGoogleSignIn = () => {
-    const emailToUse = loginEmail.trim();
-    if (!emailToUse) {
-      setAuthFeedback('Use "Sign in with Google (Firebase)" or enter your real verified Google email (placeholders are blocked).');
+  const handleSaveUsername = async () => {
+    if (!onUpdateUsername || isSavingUsername) return;
+    const check = validateUsername(usernameDraft);
+    if (!check.valid) {
+      setAuthFeedback(check.error || 'Please enter a valid username.');
       return;
     }
-    const placeholderCheck = detectAuthOrKeyPlaceholder({ email: emailToUse });
-    if (placeholderCheck.isPlaceholder) {
-      setAuthFeedback(`Placeholder blocked: ${placeholderCheck.reasons.join(' ')}`);
-      return;
-    }
-    const nameToUse = loginName.trim() || emailToUse.split('@')[0];
-    onSwitchUserIdentity(emailToUse, nameToUse, 'google', ownerClaimCode.trim() || undefined);
-    setLoginEmail('');
-    setLoginName('');
-    setOwnerClaimCode('');
-    setAuthFeedback('Signed in with Google. Your workspace and Free AI Pool quotas are now synced.');
-    setTimeout(() => setAuthFeedback(null), 4000);
-  };
-
-  const handleClaimOwner = () => {
-    if (!ownerClaimCode.trim()) {
-      setAuthFeedback('Enter your Owner Passphrase (e.g. DEV0-OWNER-2026) to claim Owner governance.');
-      return;
-    }
-    if (onClaimOwnerRole) {
-      const ok = onClaimOwnerRole(ownerClaimCode.trim());
-      if (ok) {
-        setOwnerClaimCode('');
-        setAuthFeedback('Owner role verified and activated. Full User & Chat Audit enabled.');
-      } else {
-        setAuthFeedback('Invalid Owner claim passphrase.');
+    setIsSavingUsername(true);
+    try {
+      const res = await onUpdateUsername(check.normalized);
+      setAuthFeedback(res.message);
+      if (res.success && res.username) {
+        setUsernameDraft(res.username);
       }
       setTimeout(() => setAuthFeedback(null), 4000);
+    } finally {
+      setIsSavingUsername(false);
+    }
+  };
+
+  const handleManualRefreshUsers = async () => {
+    if (!onRefreshUsers || isRefreshingUsers) return;
+    setIsRefreshingUsers(true);
+    try {
+      await onRefreshUsers();
+      setAuthFeedback('User directory synced from Firestore.');
+      setTimeout(() => setAuthFeedback(null), 3000);
+    } finally {
+      setIsRefreshingUsers(false);
     }
   };
 
@@ -270,14 +314,14 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
             <View style={styles.headerTitleRow}>
               <Sparkles size={20} color={IDE.accent} />
               <View style={{ flex: 1 }}>
-                <Text style={styles.headerTitle}>Dev0 • AI for Free — Smart Key Pool & Governance</Text>
+                <Text style={styles.headerTitle}>Dev0 • AI for Free — Key Pool & Access</Text>
                 <Text style={styles.headerSubtitle}>
-                  Session: {currentUser?.displayName} · Role:{' '}
+                  User: {currentDisplayLabel} · Role:{' '}
                   {userRole === 'owner'
-                    ? 'OWNER (Full Audit)'
+                    ? 'Owner'
                     : userRole === 'admin'
-                      ? 'ADMIN (User Mod, No Chat Access)'
-                      : 'MEMBER (Private Scope)'}
+                      ? 'Admin'
+                      : 'Member'}
                 </Text>
               </View>
             </View>
@@ -329,7 +373,7 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
             >
               <Users size={14} color={activeTab === 'admin' ? IDE.primary : IDE.muted} />
               <Text style={[styles.tabBtnText, activeTab === 'admin' && styles.tabBtnTextActive]}>
-                {isOwner ? 'Owner & Audit' : isAdminOrOwner ? 'Admin & Users' : 'Google Sign-In'}
+                {isOwner ? 'Owner & Access' : isAdminOrOwner ? 'Admin & Users' : 'Account'}
               </Text>
             </TouchableOpacity>
           </View>
@@ -547,7 +591,7 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
                       }}
                     >
                       <Text style={[styles.inputLabel, { marginBottom: 0 }]}>
-                        8. Emergency Auto-Cutoff / Not-Aus (%) — Pauses Key Without Deleting
+                        8. Emergency Auto-Cutoff (%) — Pauses Key Without Deleting
                       </Text>
                       <Switch
                         value={shareEmergencyCutoffEnabled}
@@ -572,7 +616,7 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
                                 shareEmergencyCutoffPercent === cutVal && styles.chipBtnTextActive,
                               ]}
                             >
-                              {cutVal === 50 ? '50% Not-Aus (Default)' : `Cutoff at ${cutVal}%`}
+                              {cutVal === 50 ? '50% Cutoff (Default)' : `Cutoff at ${cutVal}%`}
                             </Text>
                           </TouchableOpacity>
                         ))}
@@ -619,7 +663,7 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
                         </View>
                         <View style={styles.keyStatusGroup}>
                           <Text style={[styles.keyStatusLabel, { color: statusColor }]}>
-                            {status === 'emergency_stop' ? 'NOT-AUS (50% CUTOFF)' : status.toUpperCase()}
+                            {status === 'emergency_stop' ? `AUTO-CUTOFF (${cutoffPct}%)` : status.toUpperCase()}
                           </Text>
                           {(isAdminOrOwner || k.ownerUserId === poolState.currentUserId) && (
                             <TouchableOpacity
@@ -637,7 +681,7 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
                             >
                               <Text style={{ fontSize: 11, color: IDE.primary, fontWeight: '600' }}>
                                 {status === 'emergency_stop'
-                                  ? 'Unlock Not-Aus'
+                                  ? 'Resume Key'
                                   : k.isActive
                                     ? 'Pause'
                                     : 'Resume'}
@@ -668,7 +712,7 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
                         </Text>
                         <Text style={styles.keyMetaText}>·</Text>
                         <Text style={[styles.keyMetaText, { color: cutoffEnabled ? IDE.danger : IDE.muted }]}>
-                          Not-Aus: {cutoffEnabled ? `${cutoffPct}%` : 'OFF'}
+                          Cutoff: {cutoffEnabled ? `${cutoffPct}%` : 'OFF'}
                         </Text>
                       </View>
 
@@ -684,11 +728,11 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
                           }}
                         >
                           <Text style={{ fontSize: 11, fontWeight: '700', color: IDE.danger }}>
-                            Emergency Auto-Cutoff (Not-Aus) Active — Key Paused & Protected (Not Deleted)
+                            Emergency Auto-Cutoff Active — Key Paused & Protected
                           </Text>
                           <Text style={{ fontSize: 10, color: IDE.text, marginTop: 2 }}>
                             {k.emergencyStopReason ||
-                              `Reached ${pct}% of token budget (cutoff set to ${cutoffPct}%). Click "Unlock Not-Aus" to resume or adjust threshold.`}
+                              `Reached ${pct}% of token budget (cutoff set to ${cutoffPct}%). Click "Resume Key" to unlock or adjust threshold.`}
                           </Text>
                         </View>
                       )}
@@ -832,13 +876,13 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
 
             {activeTab === 'admin' && (
               <>
-                {/* Google Sign-In & Owner Passphrase Claim */}
+                {/* Account & Access */}
                 <View style={styles.shareFormCard}>
                   <Text style={styles.sectionHeading}>
-                    Real Firebase Google Sign-In & Role Verification (Zero Placeholders)
+                    Account & Access
                   </Text>
                   <Text style={styles.recommendDesc}>
-                    Sign in with real Firebase Google Authentication (`phoenixos-v11`) to persist your sandboxed projects and manage the AI for Free key vault. All dummy placeholders (`google.user@gmail.com`) are strictly rejected.
+                    Sign in with Google to save your sandboxed projects, sync your role permissions, and manage shared AI pool keys.
                   </Text>
 
                   {authFeedback && (
@@ -855,7 +899,7 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
                     >
                       <Globe size={15} color="#fff" />
                       <Text style={styles.offerKeyBtnText}>
-                        Sign in with Google (Firebase Auth)
+                        {poolState.isAuthenticatedGoogle ? 'Switch Google Account' : 'Sign in with Google'}
                       </Text>
                     </TouchableOpacity>
 
@@ -869,98 +913,134 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
                     )}
                   </View>
 
-                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
-                    <TextInput
-                      style={[styles.textInput, { flex: 1, marginBottom: 0 }]}
-                      value={loginEmail}
-                      onChangeText={setLoginEmail}
-                      placeholder="Verified Google Email (no placeholders)"
-                      placeholderTextColor={IDE.muted}
-                      autoCapitalize="none"
-                    />
-                    <TextInput
-                      style={[styles.textInput, { flex: 1, marginBottom: 0 }]}
-                      value={loginName}
-                      onChangeText={setLoginName}
-                      placeholder="Display Name"
-                      placeholderTextColor={IDE.muted}
-                    />
-                  </View>
-
-                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 8, alignItems: 'center' }}>
-                    <TextInput
-                      style={[styles.textInput, { flex: 1, marginBottom: 0 }]}
-                      value={ownerClaimCode}
-                      onChangeText={setOwnerClaimCode}
-                      placeholder="Owner Claim Passphrase (e.g. DEV0-OWNER-2026)"
-                      placeholderTextColor={IDE.muted}
-                      secureTextEntry
-                      autoCapitalize="characters"
-                    />
-                    {loginEmail.trim().length > 0 && (
-                      <TouchableOpacity
-                        style={[styles.offerKeyBtn, { backgroundColor: IDE.primary }]}
-                        onPress={handleGoogleSignIn}
-                      >
-                        <UserCheck size={14} color="#fff" />
-                        <Text style={styles.offerKeyBtnText}>Verify Email</Text>
-                      </TouchableOpacity>
-                    )}
-                    <TouchableOpacity
-                      style={[styles.offerKeyBtn, { backgroundColor: IDE.accent }]}
-                      onPress={handleClaimOwner}
+                  {poolState.isAuthenticatedGoogle && onUpdateUsername && (
+                    <View
+                      style={{
+                        marginTop: 12,
+                        paddingTop: 12,
+                        borderTopWidth: 1,
+                        borderTopColor: IDE.border,
+                      }}
                     >
-                      <Shield size={14} color="#000" />
-                      <Text style={[styles.offerKeyBtnText, { color: '#000' }]}>Claim Owner</Text>
-                    </TouchableOpacity>
-                  </View>
+                      <Text style={styles.inputLabel}>
+                        Custom Display Username (editable anytime — email is never used)
+                      </Text>
+                      <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+                        <TextInput
+                          style={[styles.textInput, { flex: 1, marginBottom: 0 }]}
+                          value={usernameDraft}
+                          onChangeText={setUsernameDraft}
+                          placeholder="Choose your display username (2–32 chars)"
+                          placeholderTextColor={IDE.muted}
+                          maxLength={USERNAME_MAX_LENGTH}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                        />
+                        <TouchableOpacity
+                          style={[
+                            styles.offerKeyBtn,
+                            { backgroundColor: IDE.accent, opacity: isSavingUsername ? 0.6 : 1 },
+                          ]}
+                          onPress={handleSaveUsername}
+                          disabled={isSavingUsername}
+                        >
+                          <CheckCircle size={14} color="#000" />
+                          <Text style={[styles.offerKeyBtnText, { color: '#000' }]}>
+                            {isSavingUsername ? 'Saving...' : 'Save Name'}
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      <View
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 8,
+                          marginTop: 10,
+                          padding: 8,
+                          borderRadius: 8,
+                          backgroundColor: IDE.surface,
+                          borderWidth: 1,
+                          borderColor: IDE.border,
+                        }}
+                      >
+                        <Fingerprint size={14} color={IDE.primary} />
+                        <View style={{ flex: 1 }}>
+                          <Text style={{ fontSize: 10, color: IDE.muted, fontWeight: '600' }}>
+                            Permanent Unique User ID
+                          </Text>
+                          <Text style={styles.maskedKeyText} numberOfLines={1} selectable>
+                            {currentUser.id}
+                          </Text>
+                        </View>
+                        <TouchableOpacity
+                          style={styles.adminBtn}
+                          onPress={() => void handleCopyUserId(currentUser.id)}
+                        >
+                          {copiedUserId === currentUser.id ? (
+                            <Check size={12} color={IDE.accent} />
+                          ) : (
+                            <Copy size={12} color={IDE.textSecondary} />
+                          )}
+                          <Text
+                            style={[
+                              styles.adminBtnText,
+                              copiedUserId === currentUser.id && { color: IDE.accent },
+                            ]}
+                          >
+                            {copiedUserId === currentUser.id ? 'Copied' : 'Copy ID'}
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  )}
                 </View>
 
-                {/* Owner / Admin Live System Prompts & Agent Rules Controller */}
+                {/* Owner / Admin Live System Prompts & Agent Directives */}
                 {isAdminOrOwner && onUpdateSettings && (
                   <View style={styles.shareFormCard}>
                     <View style={styles.sectionHeaderRow}>
                       <Text style={styles.sectionHeading}>
-                        Owner / Admin Live System Prompts & Agent Directives (100% English)
+                        System Prompts & Agent Directives
                       </Text>
                     </View>
                     <Text style={styles.recommendDesc}>
-                      Directly control the English system prompts injected into Dev0 Main Agent, Planner, and Normal Chat Mode in real time.
+                      Configure custom directives applied in real time to the Main Agent, Planner, and Chat Mode.
                     </Text>
 
                     <Text style={[styles.inputLabel, { marginTop: 10 }]}>
-                      1. Custom Main Agent System Prompt Override / Directives
+                      1. Main Agent System Directives
                     </Text>
                     <TextInput
                       style={[styles.textInput, { minHeight: 72, textAlignVertical: 'top' }]}
                       value={systemPromptDraft}
                       onChangeText={setSystemPromptDraft}
                       multiline
-                      placeholder="Optional custom English instructions injected at the top of Dev0's system prompt..."
+                      placeholder="Optional custom instructions injected at the top of the system prompt..."
                       placeholderTextColor={IDE.muted}
                     />
 
                     <Text style={styles.inputLabel}>
-                      2. Custom Planner Prompt Directives (Agent Mode Planning)
+                      2. Agent Planner Directives
                     </Text>
                     <TextInput
                       style={[styles.textInput, { minHeight: 60, textAlignVertical: 'top' }]}
                       value={plannerPromptDraft}
                       onChangeText={setPlannerPromptDraft}
                       multiline
-                      placeholder="Optional custom English instructions for the Agent Planner..."
+                      placeholder="Optional custom instructions for the Agent Planner..."
                       placeholderTextColor={IDE.muted}
                     />
 
                     <Text style={styles.inputLabel}>
-                      3. Custom Normal Chat Mode Rules
+                      3. Chat Mode Directives
                     </Text>
                     <TextInput
                       style={[styles.textInput, { minHeight: 60, textAlignVertical: 'top' }]}
                       value={chatPromptDraft}
                       onChangeText={setChatPromptDraft}
                       multiline
-                      placeholder="Optional custom English instructions for Normal Chat Mode..."
+                      placeholder="Optional custom instructions for Normal Chat Mode..."
                       placeholderTextColor={IDE.muted}
                     />
 
@@ -1012,14 +1092,14 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
                 {!isAdminOrOwner ? (
                   <View style={styles.keyCard}>
                     <Text style={styles.keyProviderModel}>
-                      Your Account ({currentUser?.displayName})
+                      Your Account ({currentDisplayLabel})
                     </Text>
                     <Text style={styles.maskedKeyText}>
-                      ID: {currentUser?.id} · Masked Email: {maskEmailAddress(currentUser?.email || '')} · Role: MEMBER
+                      Unique ID: {currentUser.id} · Masked Email: {maskEmailAddress(currentUser.email || '')} · Role: MEMBER
                     </Text>
                     <Text style={[styles.keyMetaText, { marginTop: 6 }]}>
-                      Tokens Consumed: {currentUser?.tokensConsumed.toLocaleString()} · Quota:{' '}
-                      {currentUser?.tokenQuota && currentUser.tokenQuota > 0
+                      Tokens Consumed: {currentUser.tokensConsumed.toLocaleString()} · Quota:{' '}
+                      {currentUser.tokenQuota && currentUser.tokenQuota > 0
                         ? currentUser.tokenQuota.toLocaleString()
                         : 'Unlimited (No Cap)'}
                     </Text>
@@ -1029,11 +1109,25 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
                   </View>
                 ) : (
                   <>
-                    <Text style={[styles.sectionHeading, { marginTop: 12, marginBottom: 8 }]}>
-                      {isOwner
-                        ? `Owner Governance, Custom Quotas & Full Chat Audit (${poolState.users.length} Users)`
-                        : `Admin User Directory (${poolState.users.length} Users — Private Chats Hidden)`}
-                    </Text>
+                    <View style={[styles.sectionHeaderRow, { marginTop: 12, marginBottom: 8 }]}>
+                      <Text style={[styles.sectionHeading, { flex: 1 }]}>
+                        {isOwner
+                          ? `Owner Governance & Admin Roles (${poolState.users.length} Users)`
+                          : `Admin User Directory (${poolState.users.length} Users — Private Chats Hidden)`}
+                      </Text>
+                      {isOwner && onRefreshUsers && (
+                        <TouchableOpacity
+                          style={[styles.adminBtn, { opacity: isRefreshingUsers ? 0.6 : 1 }]}
+                          onPress={handleManualRefreshUsers}
+                          disabled={isRefreshingUsers}
+                        >
+                          <RefreshCw size={12} color={IDE.primary} />
+                          <Text style={[styles.adminBtnText, { color: IDE.primary }]}>
+                            {isRefreshingUsers ? 'Syncing...' : 'Sync Users'}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
 
                     {poolState.users.map(u => {
                       const canAuditThisUserChat = canViewUserChats(
@@ -1041,20 +1135,40 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
                         poolState.currentUserId,
                         u.id,
                       );
+                      const canModerateThisUser = canModerateGovernanceUser({
+                        callerRole: userRole,
+                        callerUserId: currentUser.id,
+                        targetUserId: u.id,
+                        targetCurrentRole: u.role,
+                      });
+                      const canEditQuota = canModerateThisUser || (isOwner && u.id === currentUser.id);
                       const draftQuota =
                         customQuotaDrafts[u.id] !== undefined
                           ? customQuotaDrafts[u.id]
                           : String(u.tokenQuota || 0);
+                      const label = getUserDisplayLabel(u);
                       return (
                         <View key={u.id} style={styles.keyCard}>
                           <View style={styles.keyCardTop}>
                             <View style={{ flex: 1 }}>
                               <Text style={styles.keyProviderModel}>
-                                {u.displayName} ({u.role.toUpperCase()})
+                                {label} ({u.role.toUpperCase()})
                               </Text>
-                              <Text style={styles.maskedKeyText}>
-                                ID: {u.id} · {maskEmailAddress(u.email)} · Auth: {u.authProvider.toUpperCase()}
-                              </Text>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                                <Text style={styles.maskedKeyText} numberOfLines={1}>
+                                  ID: {u.id} · {maskEmailAddress(u.email)} · {u.authProvider.toUpperCase()}
+                                </Text>
+                                <TouchableOpacity
+                                  onPress={() => void handleCopyUserId(u.id)}
+                                  style={{ padding: 2 }}
+                                >
+                                  {copiedUserId === u.id ? (
+                                    <Check size={11} color={IDE.accent} />
+                                  ) : (
+                                    <Copy size={11} color={IDE.muted} />
+                                  )}
+                                </TouchableOpacity>
+                              </View>
                             </View>
                             <Text
                               style={{
@@ -1077,72 +1191,78 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
                             {u.tokenQuota > 0 ? u.tokenQuota.toLocaleString() : 'Unlimited (0 = No Cap)'}
                           </Text>
 
-                          {/* Custom Token Quota Setter (No Hardcoded 50k Cap) */}
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 8 }}>
-                            <Text style={{ fontSize: 11, color: IDE.muted }}>Custom Token Quota (0=Unlimited):</Text>
-                            <TextInput
-                              style={[
-                                styles.textInput,
-                                { width: 110, marginBottom: 0, paddingVertical: 4, paddingHorizontal: 8, fontSize: 11 },
-                              ]}
-                              value={draftQuota}
-                              onChangeText={val =>
-                                setCustomQuotaDrafts(prev => ({ ...prev, [u.id]: val }))
-                              }
-                              keyboardType="numeric"
-                              placeholder="0 (Unlimited)"
-                              placeholderTextColor={IDE.muted}
-                            />
-                            <TouchableOpacity
-                              style={styles.adminBtn}
-                              onPress={() => {
-                                const parsed = Math.max(0, parseInt(draftQuota, 10) || 0);
-                                onUpdateUserTokenQuota(u.id, parsed);
-                              }}
-                            >
-                              <Text style={[styles.adminBtnText, { color: IDE.accent }]}>Set Quota</Text>
-                            </TouchableOpacity>
-                            {u.tokenQuota > 0 && (
+                          {/* Custom Token Quota Setter (Scoped by Role & Owner Protection) */}
+                          {canEditQuota && (
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 8 }}>
+                              <Text style={{ fontSize: 11, color: IDE.muted }}>Custom Token Quota (0=Unlimited):</Text>
+                              <TextInput
+                                style={[
+                                  styles.textInput,
+                                  { width: 110, marginBottom: 0, paddingVertical: 4, paddingHorizontal: 8, fontSize: 11 },
+                                ]}
+                                value={draftQuota}
+                                onChangeText={val =>
+                                  setCustomQuotaDrafts(prev => ({ ...prev, [u.id]: val }))
+                                }
+                                keyboardType="numeric"
+                                placeholder="0 (Unlimited)"
+                                placeholderTextColor={IDE.muted}
+                              />
                               <TouchableOpacity
                                 style={styles.adminBtn}
                                 onPress={() => {
-                                  setCustomQuotaDrafts(prev => ({ ...prev, [u.id]: '0' }));
-                                  onUpdateUserTokenQuota(u.id, 0);
+                                  const parsed = Math.max(0, parseInt(draftQuota, 10) || 0);
+                                  onUpdateUserTokenQuota(u.id, parsed);
                                 }}
                               >
-                                <Text style={styles.adminBtnText}>Unlimited</Text>
+                                <Text style={[styles.adminBtnText, { color: IDE.accent }]}>Set Quota</Text>
                               </TouchableOpacity>
-                            )}
-                          </View>
+                              {u.tokenQuota > 0 && (
+                                <TouchableOpacity
+                                  style={styles.adminBtn}
+                                  onPress={() => {
+                                    setCustomQuotaDrafts(prev => ({ ...prev, [u.id]: '0' }));
+                                    onUpdateUserTokenQuota(u.id, 0);
+                                  }}
+                                >
+                                  <Text style={styles.adminBtnText}>Unlimited</Text>
+                                </TouchableOpacity>
+                              )}
+                            </View>
+                          )}
 
-                          {u.role !== 'owner' && (
+                          {u.role !== 'owner' && (canModerateThisUser || canAuditThisUserChat) && (
                             <View style={styles.adminActionRow}>
-                              <TouchableOpacity
-                                style={styles.adminBtn}
-                                onPress={() => onTimeoutUser(u.id, 15)}
-                              >
-                                <Clock size={12} color={IDE.warning} />
-                                <Text style={styles.adminBtnText}>15m Timeout</Text>
-                              </TouchableOpacity>
+                              {canModerateThisUser && (
+                                <>
+                                  <TouchableOpacity
+                                    style={styles.adminBtn}
+                                    onPress={() => onTimeoutUser(u.id, 15)}
+                                  >
+                                    <Clock size={12} color={IDE.warning} />
+                                    <Text style={styles.adminBtnText}>15m Timeout</Text>
+                                  </TouchableOpacity>
 
-                              <TouchableOpacity
-                                style={styles.adminBtn}
-                                onPress={() => onTimeoutUser(u.id, null)}
-                              >
-                                <Text style={styles.adminBtnText}>Clear Timeout</Text>
-                              </TouchableOpacity>
+                                  <TouchableOpacity
+                                    style={styles.adminBtn}
+                                    onPress={() => onTimeoutUser(u.id, null)}
+                                  >
+                                    <Text style={styles.adminBtnText}>Clear Timeout</Text>
+                                  </TouchableOpacity>
 
-                              <TouchableOpacity
-                                style={styles.adminBtn}
-                                onPress={() => onToggleSuspendUser(u.id, 'Policy violation')}
-                              >
-                                <Ban size={12} color={IDE.danger} />
-                                <Text style={[styles.adminBtnText, { color: IDE.danger }]}>
-                                  {u.status === 'suspended' ? 'Unsuspend' : 'Suspend'}
-                                </Text>
-                              </TouchableOpacity>
+                                  <TouchableOpacity
+                                    style={styles.adminBtn}
+                                    onPress={() => onToggleSuspendUser(u.id, 'Policy violation')}
+                                  >
+                                    <Ban size={12} color={IDE.danger} />
+                                    <Text style={[styles.adminBtnText, { color: IDE.danger }]}>
+                                      {u.status === 'suspended' ? 'Unsuspend' : 'Suspend'}
+                                    </Text>
+                                  </TouchableOpacity>
+                                </>
+                              )}
 
-                              {isOwner && onSetUserRole && (
+                              {isOwner && onSetUserRole && u.id !== currentUser.id && u.authProvider !== 'guest' && (
                                 <TouchableOpacity
                                   style={styles.adminBtn}
                                   onPress={() =>
@@ -1178,7 +1298,7 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
                       <View style={styles.shareFormCard}>
                         <View style={styles.sectionHeaderRow}>
                           <Text style={styles.sectionHeading}>
-                            Owner Chat Audit: {inspectingUserChat.displayName}
+                            Owner Chat Audit: {getUserDisplayLabel(inspectingUserChat)}
                           </Text>
                           <TouchableOpacity onPress={() => setInspectingUserChat(null)}>
                             <X size={16} color={IDE.muted} />

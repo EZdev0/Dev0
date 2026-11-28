@@ -8,18 +8,14 @@ import {
   View,
 } from 'react-native';
 import {
-  BookOpen,
-  Bot,
   CheckCircle2,
   Cpu,
   FileArchive,
-  GitBranch,
   Globe,
   Layers,
   Network,
   ShieldCheck,
   Sparkles,
-  Users,
   X,
   Zap,
 } from 'lucide-react-native';
@@ -519,7 +515,7 @@ const CONCEPT_PILLARS_EN: ConceptPillar[] = [
         heading: '40% Warning Alert & Non-Destructive 50% Emergency Stop',
         detail:
           'Configurable warning threshold (40%) and automatic Emergency Auto-Cutoff at 50% (status: emergency_stop) that pauses and rotates keys WITHOUT deleting them.',
-        metric: '50% Not-Aus Safety',
+        metric: '50% Auto-Cutoff Safety',
       },
       {
         heading: 'Built-in Dual Git & 1-Click Project Deletion',

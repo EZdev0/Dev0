@@ -1,9 +1,9 @@
-# 📊 Dev0 Systemübersicht & Architektur-Referenz (v1.9)
+# 📊 Dev0 Systemübersicht & Architektur-Referenz (v1.9.1)
 
 🇬🇧 [English](SYSTEM_OVERVIEW.md) | 🇩🇪 **Deutsch** · [⬅ Zurück zum Dokumentations-Zentrum](README.de.md) · [🌐 Master-Konzept](MASTER_CONCEPT.de.md)
 
-**Version:** `v1.9.0` (2026-11-10)  
-**Status:** ✅ Produktionsreif — **0 TypeScript-Fehler** | **92+ automatisierte Tests bestanden**  
+**Version:** `v1.9.1` (2026-11-28)  
+**Status:** ✅ Produktionsreif — **0 TypeScript-Fehler** | **108 automatisierte Tests bestanden**  
 **Stack:** Expo SDK 54.0 | React Native 0.81 | React 19.1 | TypeScript 5.9 | Firebase Auth & Firestore | Docker-Sandboxes
 
 ---
@@ -15,7 +15,7 @@
 2. **Forced Extended Thinking & Animierter Reasoning-Orb:** Zeigt beim Warten auf die ersten Denk-Tokens (`isLive && !hasRealReasoning`) **ausschließlich** den pulsierenden Reasoning-Orb und wechselt danach in genau eine Text-Streaming-Box (`ThinkingBlock`).
 3. **Extra YAML Learning & `AGENTS.md` Engine:** Unterstützt den Upload von `.md`-, `.yml`-, `AGENTS.md`- und `.zip`-Skill-Paketen, automatische `! CORRUPTED YAML`-Erkennung, 1-Klick-Reparatur per **„Fix with AI“** sowie Hintergrund- vs. eigene Wort-/Satz-Trigger inklusive `Loaded:`-Anzeige unten rechts im Chat.
 4. **Interaktiver 2D Synapse Memory & Codebase Graph:** Integriert unter `Tools -> Graph` (mit `Dashboard` auf Slot 1), inklusive **Node Drag & Drop**, **Linksklick-Inspektor**, **Rechtsklick- / Long-Press-Kontextmenü** und 2-Hop Ego-Subgraph Code-Lokalisierung.
-5. **Server-Only Key-Tresor (`/api/pool`) & 50-%-Not-Aus (*Emergency Stop*):** Echtes Firebase Google Sign-In, Zero-PII 3-Tier RBAC (`owner` / `admin` / `user`), Anti-Jailbreak-Prüfung, 40-%-Warnschwelle und automatischer 50-%-Not-Aus ohne Löschen von Schlüsseln.
+5. **Server-Only Key-Tresor (`/api/pool`), Ausgehender SSRF-Schutz & Gehärtetes RBAC:** Echtes Firebase Google Sign-In über Secret-sichere Laufzeitkonfiguration (`/api/firebase-config`), zeitkonstante Server-Owner-Verifikation (`/api/owner-verify`), gehärtete Firestore-Regeln (`email_verified == true` & aktionsbasierte Update-Gates), SSRF-Schutz (`utils/url-safety.ts`), Anti-Jailbreak-Prüfung, 40-%-Warnschwelle und automatischer 50-%-Auto-Cutoff ohne Löschen von Schlüsseln.
 
 ---
 
@@ -59,7 +59,7 @@
 | **`components/ChatBubble.tsx`** | Eigener GFM-Markdown-Parser, interaktive **ZIP-Download-Grafikkarte**, **Execution Plan Card** und **`Loaded: <Skills / AGENTS.md>`**-Badge unten rechts. |
 | **`components/SynapseGraphView.tsx`** | Interaktiver 2D-Graph mit getrennten Tabs für **Memory Graph** und **Project Code Graph**, **Node Drag & Drop**, **Linksklick-Inspektor** und **Rechtsklick- / Long-Press-Kontextmenü**. |
 | **`components/SubAgentStudioModal.tsx`** | Visueller Builder für Scoped Sub-Agenten sowie die **Extra YAML Learning & `AGENTS.md` Engine** (`.md`/`.yml`/`.zip`-Upload, `! CORRUPTED YAML`-Badge, 1-Klick **„Fix with AI“** und Trigger-Steuerung). |
-| **`components/FreeAIPoolModal.tsx`** | „AI for Free“ Shared Key Pool & Zero-PII 3-Tier RBAC Governance mit Firebase Google Sign-In, freier Kontingent-Eingabe (`0` = Unbegrenzt), `40-%`/`50-%`-Not-Aus-Reglern und Live-Owner-Systemprompt-Editor. |
+| **`components/FreeAIPoolModal.tsx`** | „AI for Free“ Shared Key Pool & Zero-PII 3-Tier RBAC Governance mit verifiziertem Firebase Google Sign-In, serverseitiger Owner-Prüfung, freier Kontingent-Eingabe (`0` = Unbegrenzt), `40-%`/`50-%`-Auto-Cutoff-Reglern und Live-Owner-Systemprompt-Editor. |
 | **`components/MasterConceptModal.tsx`** | Zweisprachiger (**DE / EN**) interaktiver Master-Konzept- & Systemarchitektur-Explorer mit allen 6 Kernpfeilern, Zielgruppen und Direkt-Startern. |
 | **`components/TutorialModal.tsx`** | Interaktives 5-Schritte-System-Tutorial (Englisch) zu Chat vs. Agent Mode, YAML Learning, Synapse Graph, Dual Git und Key-Tresor. |
 
@@ -71,7 +71,7 @@
 # Strikte TypeScript-Prüfung (0 Fehler)
 npm run typecheck
 
-# Vollständige automatisierte Test-Suite (92+ Unit- & Integrationstests)
+# Vollständige automatisierte Test-Suite (108 Unit- & Integrationstests)
 npm test
 
 # Statische Code-Analyse

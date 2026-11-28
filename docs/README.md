@@ -21,8 +21,8 @@ Welcome to the central documentation directory of **Dev0 (v1.9)**. All duplicate
 | **[SYSTEM_OVERVIEW.md](SYSTEM_OVERVIEW.md)** | **[SYSTEM_OVERVIEW.de.md](SYSTEM_OVERVIEW.de.md)** | **Complete System Overview (v1.9):** Providers, 46+ tools, Mutual-Exclusive Mode Isolation, Animated Reasoning Orb, Synapse Graph, and UI components. |
 | **[MULTI_AGENT_IMPLEMENTATION.md](MULTI_AGENT_IMPLEMENTATION.md)** | **[MULTI_AGENT_IMPLEMENTATION.de.md](MULTI_AGENT_IMPLEMENTATION.de.md)** | **Multi-Agent Swarm & Extra YAML Learning:** Scoped Sub-Agents, Floating Question Relay, Live Read-Only Stream, `.agents/<slug>/` Cron workflows, `.zip` Skill Pack importer, and 1-Click AI YAML repair. |
 | **[SYSTEM_START.md](SYSTEM_START.md)** | **[SYSTEM_START.de.md](SYSTEM_START.de.md)** | **Startup, Docker Sandbox & Local LLM Guide:** Running Dev0 on Web (Port 3000), Android, iOS, Docker Sandboxes (`/api/sandbox`), Ollama (`11434`), and LM Studio (`1234`). |
-| **[AUDIT_REPORT.md](AUDIT_REPORT.md)** | **[AUDIT_REPORT.de.md](AUDIT_REPORT.de.md)** | **Security, Key Vault & Verification Audit:** Server-only `/api/pool` vault, 40% warning / 50% Emergency Auto-Cutoff (*Not-Aus*), Firebase Google Auth, 3-Tier RBAC, and 92+ test matrix. |
-| **[IMPLEMENTATION_REPORT.md](IMPLEMENTATION_REPORT.md)** | **[IMPLEMENTATION_REPORT.de.md](IMPLEMENTATION_REPORT.de.md)** | **Engineering Milestones (v1.0 → v1.9):** Evolution of Dual Git Restore Points, PKZIP Chat Cards, WebAssembly HTML Preview, Null Safety, and React Native Web safeguards. |
+| **[AUDIT_REPORT.md](AUDIT_REPORT.md)** | **[AUDIT_REPORT.de.md](AUDIT_REPORT.de.md)** | **Security, Key Vault & Verification Audit (v1.9.1):** Hardened Firestore Rules, SSRF guards, secret-safe Firebase config, Server-only `/api/pool` vault, 40% warning / 50% Emergency Auto-Cutoff, and 108-test matrix. |
+| **[IMPLEMENTATION_REPORT.md](IMPLEMENTATION_REPORT.md)** | **[IMPLEMENTATION_REPORT.de.md](IMPLEMENTATION_REPORT.de.md)** | **Engineering Milestones (v1.0 → v1.9.1):** Dual Git Restore Points, PKZIP Chat Cards, WebAssembly HTML Preview, Security Hardening, and cross-platform safeguards. |
 
 ---
 

@@ -1,7 +1,7 @@
 import React, { useState, useCallback, useMemo, useEffect } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  TextInput, Switch, Linking, Alert,
+  TextInput, Switch, Linking,
 } from 'react-native';
 import {
   Key, Eye, EyeOff, ChevronDown, ChevronUp, ExternalLink,
@@ -110,6 +110,7 @@ export default function SettingsScreen() {
   const [modelSearchQuery, setModelSearchQuery] = useState<string>('');
   const [activeSection, setActiveSection] = useState<'main' | 'beta'>('main');
   const [expandedProviderInfo, setExpandedProviderInfo] = useState<string | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
 
   const renderYellowHighlightedText = useCallback(
     (text: string, query: string, baseStyle: any) => {
@@ -259,7 +260,8 @@ export default function SettingsScreen() {
   const handleCopyEndpoint = useCallback(async (text: string) => {
     try {
       await Clipboard.setStringAsync(text);
-      Alert.alert('Copied', 'Copied to clipboard.');
+      setCopyFeedback('Copied to clipboard.');
+      setTimeout(() => setCopyFeedback(null), 2400);
     } catch {
       // ignore
     }
@@ -285,6 +287,28 @@ export default function SettingsScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: IDE.bg }}>
       <SponsorBanner style={{ marginHorizontal: 16, marginTop: 16, marginBottom: 0 }} />
+      {copyFeedback ? (
+        <View
+          style={{
+            marginHorizontal: 16,
+            marginTop: 10,
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+            borderRadius: 8,
+            backgroundColor: IDE.accent + '20',
+            borderWidth: 1,
+            borderColor: IDE.accent + '60',
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 8,
+          }}
+        >
+          <Check size={14} color={IDE.accent} />
+          <Text style={{ fontSize: 12, fontWeight: '600', color: IDE.accent }}>
+            {copyFeedback}
+          </Text>
+        </View>
+      ) : null}
       <ScrollView
       style={styles.container}
       contentContainerStyle={styles.content}
@@ -1135,7 +1159,7 @@ export default function SettingsScreen() {
             <View style={styles.toolNote}>
               <Info size={12} color={IDE.accent} />
               <Text style={styles.toolNoteText}>
-                All providers support tool calls. Studio AI (Free) uses tools automatically.
+                All providers support tool calls. Dev0 AI (Free) uses tools automatically.
               </Text>
             </View>
           </View>

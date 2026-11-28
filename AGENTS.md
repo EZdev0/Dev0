@@ -10,7 +10,7 @@ globs:
 # ⚡ Dev0 — Autonomous AI Software Engineering Workspace (Root Architecture Contract)
 
 ## Purpose
-This document defines the official open-source architecture and engineering contract for **Dev0** (`v1.9.0`). The repository hosts a cross-platform React Native `0.81.5` / Expo SDK `54` AI engineering IDE integrating Dual-Mode tool isolation, Forced Extended Thinking (`<think>...</think>`), Extra YAML Skill Learning, the 2D Synapse Memory & Codebase Graph, and server-side API key governance.
+This document defines the official open-source architecture and engineering contract for **Dev0** (`v1.9.1`). The repository hosts a cross-platform React Native `0.81.5` / Expo SDK `54` AI engineering IDE integrating Dual-Mode tool isolation, Forced Extended Thinking (`<think>...</think>`), Extra YAML Skill Learning, the 2D Synapse Memory & Codebase Graph, and server-side API key governance.
 
 ## Ownership & Scope
 - **Scope:** Root directory and all underlying modules (`app/`, `components/`, `providers/`, `utils/`, `types/`, `constants/`, `scripts/`, `docs/`).
@@ -32,7 +32,7 @@ Before modifying any module or executing multi-step refactors:
 - Every Pull Request should include:
   - **PR Title:** Semantic conventional commit title (e.g., `feat(graph): ...`).
   - **Summary & Key Changes:** Concise overview of architectural updates.
-  - **Verification:** Output of `npm run typecheck` (`0` errors) and `npm test` (`92+` tests passing).
+  - **Verification:** Output of `npm run typecheck` (`0` errors) and `npm test` (`108` tests passing).
 
 ### 3. Security & Zero-PII Credential Governance
 - Never hardcode or commit plaintext API keys, tokens, or personal data (`PII`) into the repository.
@@ -55,7 +55,7 @@ Before modifying any module or executing multi-step refactors:
 ## Verification Protocol
 Every pull request or architectural change must pass:
 1. **Type Checking:** `npm run typecheck` (`npx tsc --noEmit` must exit with `0` errors).
-2. **Automated Tests:** `npm test` (all `92+` unit and integration tests must pass).
+2. **Automated Tests:** `npm test` (all `108` unit and integration tests must pass).
 3. **Static Analysis:** `npm run lint` / `npm run lint:biome`.
 4. **Web Bundle Integrity:** `npm run export-web`.
 
@@ -185,4 +185,17 @@ Every pull request or architectural change must pass:
 - **Complete Documentation Modernization, Bilingual Translation & Duplicate Removal (`docs/*.md`, `docs/*.de.md`, `README.md`, `README.de.md`, module `README.md`s):**
   - Removed all 12 duplicate/fragment March 2026 `.md` files from `docs/` (`FIXES_*.md`, `NULL_SAFETY_COMPLETE.md`, `QUESTIONS_PHASE_UI_COMPLETE.md`, duplicate `docs/AGENTS.md`, `docs/CLAUDE.md`, `docs/copilot-instructions.md`, `docs/README_changes.md`, `docs/info.md`), legacy `.qoder/rules/lessons_learned.md` & `user.md`, and root dummy files (`Update`, `Update2`).
   - Consolidated and translated all core documentation pairs in `docs/` (`README`, `MASTER_CONCEPT`, `SYSTEM_OVERVIEW`, `MULTI_AGENT_IMPLEMENTATION`, `SYSTEM_START`, `AUDIT_REPORT`, `IMPLEMENTATION_REPORT` in both `.md` [EN] and `.de.md` [DE]) plus all 11 module `README.md` files.
+
+---
+
+## Launch-Readiness Security Hardening, Secret-Safe Firebase Config & Cross-Platform Reliability (v1.9.1)
+- **Hardened Firestore Rules & Zero-Backdoor Owner Governance (`firestore.rules`, `firebase-blueprint.json`, `app/api/owner-verify+api.ts`, `utils/free-ai-pool.ts`, `utils/firebase-client.ts`, `providers/AppProvider.tsx`, `components/FreeAIPoolModal.tsx`):**
+  - Enforces global default-deny Firestore rules, `email_verified == true`, `isValidId()`, `hasAll`/`hasOnly` field schemas, action-gated `affectedKeys().hasOnly(...)` updates preventing role/quota self-escalation, safe `!('rawKey' in data)` checks, and strict `/poolKeys/{keyId}` owner enforcement.
+  - Eliminates client-side Owner passphrase prefixes (`DEV0-OWNER-*`), local first-user auto-promotion, and unverified manual profile spoofing; validates optional Owner access codes server-side via timing-safe `POST /api/owner-verify` (`OWNER_CLAIM_PASSPHRASE`).
+- **Secret-Safe Firebase Runtime Config & Outbound SSRF Guards (`utils/firebase-config.ts`, `app/api/firebase-config+api.ts`, `utils/url-safety.ts`, `app/api/fetch+api.ts`, `app/api/models+api.ts`, `app/api/pool+api.ts`):**
+  - Resolves Firebase Web SDK config dynamically from env vars or `/api/firebase-config` (`Cache-Control: no-store`) with zero static import of `firebase-applet-config.json`.
+  - Validates all server outbound URLs via `validateOutboundUrl` against loopback, RFC 1918 private IPs, CGNAT, cloud metadata, IPv6 private/mapped ranges, obfuscated IPs, embedded credentials, and non-HTTP(S) schemes (with explicit opt-in strictly for local LLM ports `1234`, `11434`, `8080`).
+- **Hook Closure Fixes, Cross-Platform Guards & 108 Automated Tests (`providers/ChatProvider.tsx`, `providers/AgentProvider.tsx`, `components/AgentPlanView.tsx`, `utils/download.ts`, `utils/memo-system.ts`, `__tests__/utils/security-ssrf-and-owner.test.ts`):**
+  - Resolves stale hook closures, guards Web `localStorage`/`Alert.alert` calls, aligns `/api/pool` request payloads, removes developer/placeholder UI copy, and expands the automated suite to **108 passing tests** (`0` TS errors).
+
 
