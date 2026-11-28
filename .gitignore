@@ -57,4 +57,9 @@ plugins/
 .codegraph/
 *.db
 *.db-journal
+
+# Firebase runtime config (keep out of public Git; inject via GitHub Secrets / Netlify Env / local .env)
+firebase-applet-config.json
 *.firebase-applet-config.json
+utils/firebase-config.local.ts
+

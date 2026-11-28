@@ -174,6 +174,9 @@ require('../__tests__/utils/v17-vault-cutoff-and-auth.test.ts');
 // 8. Load Dev0 v1.8 Extra YAML Learning, .ZIP Skill Importer, Corrupted YAML AI Fix, Active Skill Matching & Forced Extended Thinking test
 require('../__tests__/utils/v18-yaml-learning-graph-and-orb.test.ts');
 
+// 9. Load Secret-Safe Firebase Config & Git Hygiene test
+require('../__tests__/utils/firebase-config-secret-safety.test.ts');
+
 (async () => {
   for (const item of testQueue) {
     if (item.type === 'suite') {

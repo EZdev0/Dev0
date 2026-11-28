@@ -35,6 +35,7 @@ import {
   signInWithFirebaseGooglePopup,
   signOutFirebaseUser,
   subscribeToFirebaseAuth,
+  testFirestoreConnection,
 } from '@/utils/firebase-client';
 import {
   CustomSubAgentTemplate,
@@ -542,8 +543,9 @@ export const [AppProvider, useApp] = createContextHook(() => {
     [updateFreePoolState],
   );
 
-  // Real Firebase Google Sign-In Subscription & Actions
+  // Real Firebase Google Sign-In Subscription & Startup Connectivity Check
   useEffect(() => {
+    void testFirestoreConnection();
     const unsub = subscribeToFirebaseAuth(fbUser => {
       if (fbUser && fbUser.email) {
         const check = detectAuthOrKeyPlaceholder({ email: fbUser.email });

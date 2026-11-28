@@ -15,8 +15,13 @@ import {
   getDocFromServer,
   Firestore,
 } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
 import { maskEmailAddress } from './free-ai-pool';
+import {
+  FirebaseWebConfig,
+  normalizeFirebaseWebConfig,
+  readClientExpoPublicFirebaseConfig,
+  formatFirebaseAuthError,
+} from './firebase-config';
 
 export enum OperationType {
   CREATE = 'create',
@@ -39,19 +44,83 @@ export interface FirestoreErrorInfo {
   };
 }
 
+let cachedConfig: FirebaseWebConfig | null = readClientExpoPublicFirebaseConfig();
+let configFetchPromise: Promise<FirebaseWebConfig | null> | null = null;
 let appInstance: FirebaseApp | null = null;
 let authInstance: Auth | null = null;
 let dbInstance: Firestore | null = null;
 
+/**
+ * Allows runtime/test injection of a validated Firebase config without committing keys to Git.
+ */
+export function setFirebaseConfigForRuntime(rawConfig: unknown): FirebaseWebConfig | null {
+  cachedConfig = normalizeFirebaseWebConfig(rawConfig);
+  return cachedConfig;
+}
+
+/**
+ * Resets cached config and SDK handles (intended for automated tests).
+ */
+export function resetFirebaseClientForTests(): void {
+  cachedConfig = readClientExpoPublicFirebaseConfig();
+  configFetchPromise = null;
+  appInstance = null;
+  authInstance = null;
+  dbInstance = null;
+}
+
 export function isFirebaseConfigured(): boolean {
-  return Boolean(
-    firebaseConfig &&
-      typeof firebaseConfig.apiKey === 'string' &&
-      firebaseConfig.apiKey.length > 10 &&
-      !firebaseConfig.apiKey.includes('PLACEHOLDER') &&
-      typeof firebaseConfig.projectId === 'string' &&
-      firebaseConfig.projectId.length > 2,
-  );
+  if (!cachedConfig) {
+    cachedConfig = readClientExpoPublicFirebaseConfig();
+  }
+  return Boolean(cachedConfig);
+}
+
+/**
+ * Resolves Firebase Web SDK configuration from build-time `EXPO_PUBLIC_FIREBASE_*` env vars
+ * or, on Web, asynchronously from the server runtime endpoint `/api/firebase-config`.
+ */
+export async function ensureFirebaseConfig(): Promise<FirebaseWebConfig | null> {
+  if (cachedConfig) return cachedConfig;
+
+  const envConfig = readClientExpoPublicFirebaseConfig();
+  if (envConfig) {
+    cachedConfig = envConfig;
+    return cachedConfig;
+  }
+
+  // On web runtimes (AI Studio, Netlify, localhost), hydrate from `/api/firebase-config`
+  if (typeof fetch !== 'undefined') {
+    if (!configFetchPromise) {
+      configFetchPromise = (async () => {
+        try {
+          const url =
+            typeof window !== 'undefined' && window.location?.origin
+              ? `${window.location.origin}/api/firebase-config`
+              : '/api/firebase-config';
+          const res = await fetch(url, {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+          });
+          if (!res.ok) return null;
+          const payload = (await res.json()) as { configured?: boolean; config?: unknown };
+          const normalized = normalizeFirebaseWebConfig(payload?.config);
+          if (normalized) {
+            cachedConfig = normalized;
+          }
+          return normalized;
+        } catch (err) {
+          console.warn('[Firebase] Runtime config fetch failed:', err);
+          return null;
+        } finally {
+          configFetchPromise = null;
+        }
+      })();
+    }
+    return configFetchPromise;
+  }
+
+  return null;
 }
 
 export function getFirebaseClient(): {
@@ -59,25 +128,36 @@ export function getFirebaseClient(): {
   auth: Auth;
   db: Firestore;
 } | null {
-  if (!isFirebaseConfigured()) return null;
+  if (!isFirebaseConfigured() || !cachedConfig) return null;
   try {
     if (!appInstance) {
-      appInstance = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+      appInstance = getApps().length > 0 ? getApp() : initializeApp(cachedConfig);
     }
     if (!authInstance) {
       authInstance = getAuth(appInstance);
     }
     if (!dbInstance) {
-      dbInstance = getFirestore(
-        appInstance,
-        (firebaseConfig as any).firestoreDatabaseId || undefined,
-      );
+      dbInstance = cachedConfig.firestoreDatabaseId
+        ? getFirestore(appInstance, cachedConfig.firestoreDatabaseId)
+        : getFirestore(appInstance);
     }
     return { app: appInstance, auth: authInstance, db: dbInstance };
   } catch (err) {
     console.warn('[Firebase] Initialization warning:', err);
     return null;
   }
+}
+
+export async function ensureFirebaseClient(): Promise<{
+  app: FirebaseApp;
+  auth: Auth;
+  db: Firestore;
+} | null> {
+  const existing = getFirebaseClient();
+  if (existing) return existing;
+  const resolved = await ensureFirebaseConfig();
+  if (!resolved) return null;
+  return getFirebaseClient();
 }
 
 export function handleFirestoreError(
@@ -103,7 +183,7 @@ export function handleFirestoreError(
 }
 
 export async function testFirestoreConnection(): Promise<boolean> {
-  const client = getFirebaseClient();
+  const client = await ensureFirebaseClient();
   if (!client) return false;
   try {
     await getDocFromServer(doc(client.db, 'test', 'connection'));
@@ -123,14 +203,23 @@ export async function signInWithFirebaseGooglePopup(): Promise<{
   displayName: string;
   idToken: string;
 }> {
-  const client = getFirebaseClient();
+  const client = await ensureFirebaseClient();
   if (!client) {
-    throw new Error('Firebase Auth is not configured.');
+    throw new Error(
+      'Firebase Auth is not configured. Set FIREBASE_CONFIG_JSON (or EXPO_PUBLIC_FIREBASE_*) in GitHub/Netlify environment secrets or provide a local firebase-applet-config.json.',
+    );
   }
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
-  const cred = await signInWithPopup(client.auth, provider);
-  const user = cred.user;
+
+  let user: FirebaseUser;
+  try {
+    const cred = await signInWithPopup(client.auth, provider);
+    user = cred.user;
+  } catch (err) {
+    throw new Error(formatFirebaseAuthError(err));
+  }
+
   const idToken = await user.getIdToken();
   const email = user.email || `${user.uid}@google-auth.user`;
   const displayName = user.displayName || email.split('@')[0];
@@ -167,7 +256,7 @@ export async function signInWithFirebaseGooglePopup(): Promise<{
 }
 
 export async function signOutFirebaseUser(): Promise<void> {
-  const client = getFirebaseClient();
+  const client = await ensureFirebaseClient();
   if (!client) return;
   await signOut(client.auth);
 }
@@ -175,7 +264,28 @@ export async function signOutFirebaseUser(): Promise<void> {
 export function subscribeToFirebaseAuth(
   callback: (user: FirebaseUser | null) => void,
 ): () => void {
-  const client = getFirebaseClient();
-  if (!client) return () => {};
-  return onAuthStateChanged(client.auth, callback);
+  const syncClient = getFirebaseClient();
+  if (syncClient) {
+    return onAuthStateChanged(syncClient.auth, callback);
+  }
+
+  let disposed = false;
+  let innerUnsub: (() => void) | null = null;
+
+  ensureFirebaseClient()
+    .then(client => {
+      if (disposed || !client) return;
+      innerUnsub = onAuthStateChanged(client.auth, callback);
+    })
+    .catch(() => {
+      // Non-fatal: app continues in local guest mode until Firebase secrets are configured
+    });
+
+  return () => {
+    disposed = true;
+    if (innerUnsub) {
+      innerUnsub();
+      innerUnsub = null;
+    }
+  };
 }
