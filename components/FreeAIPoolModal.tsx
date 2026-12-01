@@ -458,7 +458,7 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
 
                     <Text style={styles.inputLabel}>1. Select Provider</Text>
                     <View style={[styles.presetRow, { marginBottom: 10 }]}>
-                      {AI_PROVIDERS.filter(p => p.id !== 'custom').map(prov => (
+                      {AI_PROVIDERS.filter(p => p.id !== 'custom' && p.id !== 'ollama').map(prov => (
                         <TouchableOpacity
                           key={prov.id}
                           style={[

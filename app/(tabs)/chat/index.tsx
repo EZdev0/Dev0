@@ -15,7 +15,7 @@ import { useChat } from '@/providers/ChatProvider';
 import { useAgent } from '@/providers/AgentProvider';
 import { useProject } from '@/providers/ProjectProvider';
 import { useApp } from '@/providers/AppProvider';
-import { ChatMessage } from '@/types';
+import { ChatMessage, getProviderApiKey } from '@/types';
 import SponsorBanner from '@/components/SponsorBanner';
 import ChatBubble from '@/components/ChatBubble';
 import AgentPlanView from '@/components/AgentPlanView';
@@ -266,17 +266,11 @@ export default function ChatScreen() {
 
 
   const hasApiKey = useMemo(() => {
-    switch (settings?.selectedProvider) {
-      case 'rork': return true;
-      case 'openai': return !!settings.openaiKey;
-      case 'anthropic': return !!settings.anthropicKey;
-      case 'gemini': return !!settings.geminiKey;
-      case 'groq': return !!settings.groqKey;
-      case 'openrouter': return !!settings.openrouterKey;
-      case 'nvidia': return !!settings.nvidiaKey;
-      case 'custom': return Boolean(settings.customEndpoint?.trim());
-      default: return false;
-    }
+    const prov = settings?.selectedProvider;
+    if (!prov) return false;
+    if (prov === 'rork' || prov === 'ollama') return true;
+    if (prov === 'custom') return Boolean(settings?.customEndpoint?.trim());
+    return Boolean(getProviderApiKey(settings, prov));
   }, [settings]);
 
   useEffect(() => {

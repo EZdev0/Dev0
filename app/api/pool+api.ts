@@ -320,6 +320,17 @@ export async function POST(req: Request) {
         groq: 'https://api.groq.com/openai/v1/chat/completions',
         openrouter: 'https://openrouter.ai/api/v1/chat/completions',
         nvidia: 'https://integrate.api.nvidia.com/v1/chat/completions',
+        deepseek: 'https://api.deepseek.com/v1/chat/completions',
+        mistral: 'https://api.mistral.ai/v1/chat/completions',
+        xai: 'https://api.x.ai/v1/chat/completions',
+        together: 'https://api.together.xyz/v1/chat/completions',
+        fireworks: 'https://api.fireworks.ai/inference/v1/chat/completions',
+        cerebras: 'https://api.cerebras.ai/v1/chat/completions',
+        perplexity: 'https://api.perplexity.ai/chat/completions',
+        huggingface: 'https://router.huggingface.co/v1/chat/completions',
+        zhipu: 'https://open.bigmodel.cn/api/paas/v4/chat/completions',
+        moonshot: 'https://api.moonshot.ai/v1/chat/completions',
+        siliconflow: 'https://api.siliconflow.com/v1/chat/completions',
       };
       const rawTargetUrl = body?.customEndpoint
         ? resolveOpenAIChatCompletionsUrl(String(body.customEndpoint))

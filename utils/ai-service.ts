@@ -1,8 +1,20 @@
-import { ChatMessage, ToolDefinition, AIProviderType, MemoEntry, TodoItem, AI_PROVIDERS, isLearningTool, isProjectFilesystemOrAgentOnlyTool, isChatModeOnlyTool } from '@/types';
+import { ChatMessage, ToolDefinition, AIProviderType, AIProtocolType, CustomProviderFormat, MemoEntry, TodoItem, AI_PROVIDERS, isLearningTool, isProjectFilesystemOrAgentOnlyTool, isChatModeOnlyTool } from '@/types';
 import { MAX_TOOL_RESULT_LENGTH, truncateToolResult, compressAndSanitizeMessagesForAPI } from '@/utils/chat-compression';
 import { runSubAISearchAgent } from '@/utils/web-tools';
 import { extractActualTokenUsage, TokenUsageRecord, inspectPromptForKeyJailbreak } from '@/utils/free-ai-pool';
-import { isLocalEndpointUrl, resolveOpenAIChatCompletionsUrl } from '@/utils/url-safety';
+import {
+  extractTextFromCustomResponse,
+  isAllowedCustomHeaderName,
+  renderCustomRequestBody,
+  sanitizeExtraHeaders,
+} from '@/utils/custom-adapter';
+import {
+  detectEndpointProtocol,
+  isLocalEndpointUrl,
+  ResolvedProtocolType,
+  resolveOpenAIChatCompletionsUrl,
+  resolveProviderChatUrl,
+} from '@/utils/url-safety';
 
 export const DEFAULT_RORK_MODEL = 'gpt-4o-mini';
 
@@ -1127,12 +1139,16 @@ async function callOpenAI(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         endpoint: url,
+        protocol: 'openai-chat',
+        model,
         apiKey: effectiveAuthKey,
         body,
       }),
       signal,
     });
   };
+
+  const isReasoningModel = /^(?:o[1-9](?:-|$)|gpt-5(?:-|$))/i.test(model.trim());
 
   const executeRequest = async (flattenTools: boolean) => {
     const effectiveSystemPrompt = flattenTools && tools.length > 0
@@ -1143,9 +1159,14 @@ async function callOpenAI(
     const body: any = {
       model,
       messages: formattedMessages,
-      temperature: 0.7,
-      max_tokens: 4096,
     };
+
+    if (isReasoningModel) {
+      body.max_completion_tokens = 4096;
+    } else {
+      body.temperature = 0.7;
+      body.max_tokens = 4096;
+    }
 
     if (tools.length > 0 && !flattenTools) {
       body.tools = tools.map(t => ({
@@ -1374,7 +1395,154 @@ async function callOpenRouter(apiKey: string, model: string, messages: ChatMessa
   };
 }
 
-async function callAnthropic(apiKey: string, model: string, messages: ChatMessage[], tools: ToolDefinition[], systemPrompt: string, signal: AbortSignal) {
+async function postUniversalProxy(
+  endpoint: string,
+  protocol: ResolvedProtocolType,
+  apiKey: string,
+  body: Record<string, any>,
+  signal: AbortSignal,
+  model?: string,
+  extraHeaders?: Record<string, string>,
+): Promise<Response> {
+  return fetch('/api/openai-proxy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      endpoint,
+      protocol,
+      model,
+      apiKey,
+      body,
+      ...(extraHeaders ? { extraHeaders } : {}),
+    }),
+    signal,
+  });
+}
+
+async function callOpenAIResponses(
+  apiKey: string,
+  model: string,
+  messages: ChatMessage[],
+  tools: ToolDefinition[],
+  systemPrompt: string,
+  signal: AbortSignal,
+  endpoint?: string,
+  options?: { preferProxyOnWeb?: boolean },
+) {
+  const url = resolveProviderChatUrl(endpoint || 'https://api.openai.com/v1', 'openai-responses', model);
+  const cleanApiKey = (apiKey || '').trim();
+  const effectiveAuthKey = cleanApiKey && cleanApiKey !== 'rork_builtin' ? cleanApiKey : '';
+
+  const input: any[] = [];
+  for (const m of messages) {
+    if (m.role === 'user') {
+      input.push({ role: 'user', content: m.content || '' });
+    } else if (m.role === 'assistant') {
+      if (m.content) {
+        input.push({ role: 'assistant', content: m.content });
+      }
+      if (m.toolCalls && m.toolCalls.length > 0) {
+        for (const tc of m.toolCalls) {
+          input.push({
+            type: 'function_call',
+            call_id: tc.id,
+            name: tc.name,
+            arguments: JSON.stringify(tc.arguments || {}),
+          });
+          input.push({
+            type: 'function_call_output',
+            call_id: tc.id,
+            output: truncateToolResult(tc.result || 'OK'),
+          });
+        }
+      }
+    }
+  }
+
+  const body: any = {
+    model,
+    instructions: systemPrompt,
+    input: input.length > 0 ? input : [{ role: 'user', content: 'Hello' }],
+    max_output_tokens: 4096,
+  };
+
+  if (tools.length > 0) {
+    body.tools = tools.map(t => ({
+      type: 'function',
+      name: t.name,
+      description: t.description,
+      parameters: t.parameters,
+    }));
+  }
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (effectiveAuthKey) headers.Authorization = `Bearer ${effectiveAuthKey}`;
+
+  const canUseWebProxy = isBrowserWebRuntime() && !url.startsWith('/') && !isLocalEndpointUrl(url);
+  let response: Response;
+  if (options?.preferProxyOnWeb && canUseWebProxy) {
+    response = await postUniversalProxy(url, 'openai-responses', effectiveAuthKey, body, signal, model);
+  } else {
+    try {
+      response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal });
+    } catch (directErr: any) {
+      if (canUseWebProxy && directErr?.name !== 'AbortError') {
+        response = await postUniversalProxy(url, 'openai-responses', effectiveAuthKey, body, signal, model);
+      } else {
+        throw directErr;
+      }
+    }
+  }
+
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => 'Unknown error');
+    throw new AIError(response.status, 'Responses API error (' + response.status + '): ' + errorText.slice(0, 300));
+  }
+
+  const data = await response.json();
+  let content = typeof data?.output_text === 'string' ? data.output_text : '';
+  const toolCalls: any[] = [];
+
+  for (const item of Array.isArray(data?.output) ? data.output : []) {
+    if (item?.type === 'message' && Array.isArray(item.content)) {
+      for (const part of item.content) {
+        if ((part?.type === 'output_text' || part?.type === 'text') && typeof part.text === 'string') {
+          if (!data?.output_text) content += part.text;
+        }
+      }
+    } else if (item?.type === 'function_call') {
+      toolCalls.push({
+        id: item.call_id || item.id || 'resp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        name: item.name || '',
+        arguments: safeParseJSON(typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments || {})),
+      });
+    }
+  }
+
+  const promptTextForTokens = messages.map(m => m.content || '').join('\n') + '\n' + systemPrompt;
+  const tokenUsage = extractActualTokenUsage(data, promptTextForTokens, content, 'openai-responses', model);
+
+  if (tools.length > 0 && toolCalls.length === 0 && content) {
+    const { toolCalls: textCalls, cleanContent } = parseToolCallsFromText(content);
+    if (textCalls.length > 0) {
+      return { content: cleanContent, toolCalls: textCalls, tokenUsage };
+    }
+  }
+
+  return { content, toolCalls, tokenUsage };
+}
+
+async function callAnthropic(
+  apiKey: string,
+  model: string,
+  messages: ChatMessage[],
+  tools: ToolDefinition[],
+  systemPrompt: string,
+  signal: AbortSignal,
+  endpoint?: string,
+  options?: { preferProxyOnWeb?: boolean },
+) {
+  const url = resolveProviderChatUrl(endpoint || 'https://api.anthropic.com/v1', 'anthropic', model);
   const formattedMessages = formatMessagesForAnthropic(messages);
 
   const body: any = {
@@ -1392,19 +1560,49 @@ async function callAnthropic(apiKey: string, model: string, messages: ChatMessag
     }));
   }
 
-  console.log('[AI] Calling Anthropic:', model, 'messages:', formattedMessages.length);
+  console.log('[AI] Calling Anthropic:', model, 'url:', url, 'messages:', formattedMessages.length);
 
-  const response = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-api-key': apiKey,
+  const canUseWebProxy = isBrowserWebRuntime() && !url.startsWith('/') && !isLocalEndpointUrl(url);
+  const shouldStartWithProxy = Boolean(options?.preferProxyOnWeb && canUseWebProxy);
+
+  const directFetch = () =>
+    fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true',
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
+
+  let response: Response;
+  if (shouldStartWithProxy) {
+    response = await postUniversalProxy(url, 'anthropic', apiKey, body, signal, model, {
       'anthropic-version': '2023-06-01',
-      'anthropic-dangerous-direct-browser-access': 'true',
-    },
-    body: JSON.stringify(body),
-    signal,
-  });
+    });
+    if (response.status === 404 || response.status === 405) {
+      const probeText = await response.clone().text().catch(() => '');
+      if (!probeText.includes('"error"')) {
+        response = await directFetch();
+      }
+    }
+  } else {
+    try {
+      response = await directFetch();
+    } catch (directErr: any) {
+      if (canUseWebProxy && directErr?.name !== 'AbortError') {
+        console.log('[AI] Direct Anthropic fetch failed (likely CORS), retrying via /api/openai-proxy...');
+        response = await postUniversalProxy(url, 'anthropic', apiKey, body, signal, model, {
+          'anthropic-version': '2023-06-01',
+        });
+      } else {
+        throw directErr;
+      }
+    }
+  }
 
   if (!response.ok) {
     const errorText = await response.text().catch(() => 'Unknown error');
@@ -1441,8 +1639,22 @@ async function callAnthropic(apiKey: string, model: string, messages: ChatMessag
   return { content, toolCalls, tokenUsage };
 }
 
-async function callGemini(apiKey: string, model: string, messages: ChatMessage[], tools: ToolDefinition[], systemPrompt: string, signal: AbortSignal) {
-  const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent?key=' + apiKey;
+async function callGemini(
+  apiKey: string,
+  model: string,
+  messages: ChatMessage[],
+  tools: ToolDefinition[],
+  systemPrompt: string,
+  signal: AbortSignal,
+  endpoint?: string,
+  options?: { preferProxyOnWeb?: boolean },
+) {
+  const url = resolveProviderChatUrl(
+    endpoint || 'https://generativelanguage.googleapis.com/v1beta',
+    'gemini',
+    model,
+  );
+  const canUseWebProxy = isBrowserWebRuntime() && !url.startsWith('/') && !isLocalEndpointUrl(url);
 
   const executeRequest = async (forceFlattenTools: boolean) => {
     const contents = formatMessagesForGemini(messages, forceFlattenTools);
@@ -1466,14 +1678,29 @@ async function callGemini(apiKey: string, model: string, messages: ChatMessage[]
       }];
     }
 
-    console.log('[AI] Calling Gemini:', model, 'contents:', contents.length, 'forceFlattenTools:', forceFlattenTools);
+    console.log('[AI] Calling Gemini:', model, 'url:', url, 'contents:', contents.length, 'forceFlattenTools:', forceFlattenTools);
 
-    return fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal,
-    });
+    if (options?.preferProxyOnWeb && canUseWebProxy) {
+      return postUniversalProxy(url, 'gemini', apiKey, body, signal, model);
+    }
+
+    try {
+      return await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (directErr: any) {
+      if (canUseWebProxy && directErr?.name !== 'AbortError') {
+        console.log('[AI] Direct Gemini fetch failed (likely CORS), retrying via /api/openai-proxy...');
+        return postUniversalProxy(url, 'gemini', apiKey, body, signal, model);
+      }
+      throw directErr;
+    }
   };
 
   let response = await executeRequest(false);
@@ -1523,6 +1750,214 @@ async function callGemini(apiKey: string, model: string, messages: ChatMessage[]
   }
 
   return { content, toolCalls, tokenUsage };
+}
+
+async function callCohere(
+  apiKey: string,
+  model: string,
+  messages: ChatMessage[],
+  tools: ToolDefinition[],
+  systemPrompt: string,
+  signal: AbortSignal,
+  endpoint?: string,
+  options?: { preferProxyOnWeb?: boolean },
+) {
+  const url = resolveProviderChatUrl(endpoint || 'https://api.cohere.com', 'cohere', model);
+  const formattedMessages = formatMessagesForOpenAI(messages, systemPrompt, false);
+
+  const body: any = {
+    model,
+    messages: formattedMessages,
+    temperature: 0.7,
+    max_tokens: 4096,
+  };
+
+  if (tools.length > 0) {
+    body.tools = tools.map(t => ({
+      type: 'function',
+      function: { name: t.name, description: t.description, parameters: t.parameters },
+    }));
+  }
+
+  const canUseWebProxy = isBrowserWebRuntime() && !url.startsWith('/') && !isLocalEndpointUrl(url);
+  let response: Response;
+  if ((options?.preferProxyOnWeb ?? true) && canUseWebProxy) {
+    response = await postUniversalProxy(url, 'cohere', apiKey, body, signal, model);
+  } else {
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (directErr: any) {
+      if (canUseWebProxy && directErr?.name !== 'AbortError') {
+        response = await postUniversalProxy(url, 'cohere', apiKey, body, signal, model);
+      } else {
+        throw directErr;
+      }
+    }
+  }
+
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => 'Unknown error');
+    throw new AIError(response.status, 'Cohere error (' + response.status + '): ' + errorText.slice(0, 300));
+  }
+
+  const data = await response.json();
+  const msg = data?.message || {};
+  let content = '';
+  if (typeof msg.content === 'string') {
+    content = msg.content;
+  } else if (Array.isArray(msg.content)) {
+    content = msg.content
+      .filter((b: any) => b?.type === 'text' && typeof b.text === 'string')
+      .map((b: any) => b.text)
+      .join('');
+  }
+
+  const toolCalls = (Array.isArray(msg.tool_calls) ? msg.tool_calls : []).map((tc: any) => ({
+    id: tc.id || 'coh_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+    name: tc.function?.name || tc.name || '',
+    arguments: safeParseJSON(
+      typeof tc.function?.arguments === 'string'
+        ? tc.function.arguments
+        : JSON.stringify(tc.function?.arguments || tc.arguments || {}),
+    ),
+  }));
+
+  const usageAdapter = data?.usage?.tokens
+    ? {
+        usage: {
+          prompt_tokens: Number(data.usage.tokens.input_tokens || 0),
+          completion_tokens: Number(data.usage.tokens.output_tokens || 0),
+        },
+      }
+    : data;
+
+  const promptTextForTokens = messages.map(m => m.content || '').join('\n') + '\n' + systemPrompt;
+  const tokenUsage = extractActualTokenUsage(usageAdapter, promptTextForTokens, content, 'cohere', model);
+
+  if (tools.length > 0 && toolCalls.length === 0 && content) {
+    const { toolCalls: textCalls, cleanContent } = parseToolCallsFromText(content);
+    if (textCalls.length > 0) {
+      return { content: cleanContent, toolCalls: textCalls, tokenUsage };
+    }
+  }
+
+  return { content, toolCalls, tokenUsage };
+}
+
+async function callOllama(
+  apiKey: string,
+  model: string,
+  messages: ChatMessage[],
+  tools: ToolDefinition[],
+  systemPrompt: string,
+  signal: AbortSignal,
+  endpoint?: string,
+) {
+  const baseEndpoint = endpoint?.trim() || 'http://localhost:11434';
+  const url = resolveProviderChatUrl(baseEndpoint, 'ollama', model);
+  const cleanApiKey = (apiKey || '').trim();
+  const effectiveAuthKey = cleanApiKey && cleanApiKey !== 'rork_builtin' ? cleanApiKey : '';
+
+  const formattedMessages = formatMessagesForOpenAI(messages, systemPrompt, false).map(m => {
+    if (m.role === 'assistant' && Array.isArray(m.tool_calls)) {
+      return {
+        role: 'assistant',
+        content: m.content || '',
+        tool_calls: m.tool_calls.map((tc: any) => ({
+          function: {
+            name: tc.function?.name || '',
+            arguments: safeParseJSON(tc.function?.arguments || '{}'),
+          },
+        })),
+      };
+    }
+    return { role: m.role, content: m.content || '' };
+  });
+
+  const body: any = {
+    model,
+    messages: formattedMessages,
+    stream: false,
+  };
+
+  if (tools.length > 0) {
+    body.tools = tools.map(t => ({
+      type: 'function',
+      function: { name: t.name, description: t.description, parameters: t.parameters },
+    }));
+  }
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (effectiveAuthKey) headers.Authorization = `Bearer ${effectiveAuthKey}`;
+
+  const canUseWebProxy = isBrowserWebRuntime() && !url.startsWith('/') && !isLocalEndpointUrl(url);
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal,
+    });
+  } catch (directErr: any) {
+    if (canUseWebProxy && directErr?.name !== 'AbortError') {
+      response = await postUniversalProxy(url, 'ollama', effectiveAuthKey, body, signal, model);
+    } else {
+      throw directErr;
+    }
+  }
+
+  // If a remote Ollama proxy only exposes /v1/chat/completions, transparently fall back to OpenAI protocol
+  if (response.status === 404) {
+    return callOpenAI(effectiveAuthKey, model, messages, tools, systemPrompt, signal, baseEndpoint, {
+      preferProxyOnWeb: canUseWebProxy,
+    });
+  }
+
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => 'Unknown error');
+    throw new AIError(response.status, 'Ollama error (' + response.status + '): ' + errorText.slice(0, 300));
+  }
+
+  const data = await response.json();
+  const rawContent = String(data?.message?.content || data?.response || '');
+  const nativeCalls = (Array.isArray(data?.message?.tool_calls) ? data.message.tool_calls : []).map((tc: any) => ({
+    id: tc.id || 'oll_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+    name: tc.function?.name || '',
+    arguments:
+      typeof tc.function?.arguments === 'string'
+        ? safeParseJSON(tc.function.arguments)
+        : (tc.function?.arguments || {}),
+  }));
+
+  const usageAdapter =
+    typeof data?.prompt_eval_count === 'number' || typeof data?.eval_count === 'number'
+      ? {
+          usage: {
+            prompt_tokens: Number(data.prompt_eval_count || 0),
+            completion_tokens: Number(data.eval_count || 0),
+          },
+        }
+      : null;
+  const promptTextForTokens = messages.map(m => m.content || '').join('\n') + '\n' + systemPrompt;
+  const tokenUsage = extractActualTokenUsage(usageAdapter, promptTextForTokens, rawContent, 'ollama', model);
+
+  if (tools.length > 0 && nativeCalls.length === 0 && rawContent) {
+    const { toolCalls: textCalls, cleanContent } = parseToolCallsFromText(rawContent);
+    if (textCalls.length > 0) {
+      return { content: cleanContent, toolCalls: textCalls, tokenUsage };
+    }
+  }
+
+  return { content: rawContent, toolCalls: nativeCalls, tokenUsage };
 }
 
 export function repairAndParseJSON(str: string): Record<string, any> | null {
@@ -1584,15 +2019,21 @@ function getProviderForFallback(currentProvider: AIProviderType, settings: Recor
 
   const fallbackOrder: { provider: AIProviderType; keyName: string; model: string }[] = [
     { provider: 'groq', keyName: 'groqKey', model: 'llama-3.3-70b-versatile' },
-    { provider: 'gemini', keyName: 'geminiKey', model: 'gemini-2.0-flash' },
+    { provider: 'gemini', keyName: 'geminiKey', model: 'gemini-2.5-flash' },
     { provider: 'openrouter', keyName: 'openrouterKey', model: 'meta-llama/llama-3.3-70b-instruct:free' },
+    { provider: 'cerebras', keyName: 'cerebrasKey', model: 'llama-3.3-70b' },
+    { provider: 'mistral', keyName: 'mistralKey', model: 'mistral-small-latest' },
+    { provider: 'deepseek', keyName: 'deepseekKey', model: 'deepseek-chat' },
     { provider: 'openai', keyName: 'openaiKey', model: 'gpt-4o-mini' },
     { provider: 'anthropic', keyName: 'anthropicKey', model: 'claude-3-5-haiku-20241022' },
+    { provider: 'siliconflow', keyName: 'siliconflowKey', model: 'deepseek-ai/DeepSeek-V3' },
+    { provider: 'together', keyName: 'togetherKey', model: 'meta-llama/Llama-3.3-70B-Instruct-Turbo' },
+    { provider: 'cohere', keyName: 'cohereKey', model: 'command-r-08-2024' },
   ];
 
   for (const fb of fallbackOrder) {
     if (fb.provider === currentProvider) continue;
-    const key = settings[fb.keyName];
+    const key = settings[fb.keyName] || settings[fb.provider];
     if (key && key.length > 5) {
       return { provider: fb.provider, key, model: fb.model };
     }
@@ -1976,6 +2417,140 @@ async function callRork(
   }
 }
 
+async function callCustomFormat(
+  customFormat: CustomProviderFormat,
+  apiKey: string,
+  model: string,
+  messages: ChatMessage[],
+  tools: ToolDefinition[],
+  systemPrompt: string,
+  signal: AbortSignal,
+): Promise<{
+  content: string;
+  toolCalls: { id: string; name: string; arguments: Record<string, any>; thoughtSignature?: string; extra_content?: Record<string, any> }[];
+  tokenUsage?: TokenUsageRecord;
+}> {
+  const safeModel = model || 'default';
+  const rawChatUrl = (customFormat.chatUrl || '').trim();
+  if (!rawChatUrl) {
+    throw new Error('Custom Format Chat URL is missing.');
+  }
+
+  const expandedUrl = rawChatUrl.replace(/\{\{model\}\}/g, encodeURIComponent(safeModel));
+  const normalizedMessages: { role: string; content: string }[] = [];
+  if (systemPrompt) {
+    normalizedMessages.push({ role: 'system', content: systemPrompt });
+  }
+  for (const m of messages) {
+    normalizedMessages.push({
+      role: m.role === 'tool' ? 'user' : m.role,
+      content: m.role === 'tool' ? `[Tool Result: ${m.toolName || 'tool'}]\n${m.content}` : (m.content || ''),
+    });
+  }
+
+  const latestUserText =
+    [...messages].reverse().find(m => m.role === 'user')?.content ||
+    messages[messages.length - 1]?.content ||
+    '';
+
+  const requestBody = renderCustomRequestBody(customFormat.requestBodyTemplate, {
+    model: safeModel,
+    messages: normalizedMessages,
+    prompt: latestUserText,
+    system: systemPrompt,
+    temperature: 0.3,
+    maxTokens: 4096,
+  });
+
+  const isWebBrowser = typeof window !== 'undefined' && typeof document !== 'undefined';
+  const isLocal = isLocalEndpointUrl(expandedUrl);
+  let response: Response;
+
+  if (isWebBrowser && !isLocal) {
+    response = await fetch('/api/openai-proxy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: expandedUrl,
+        protocol: 'custom-format',
+        model: safeModel,
+        apiKey,
+        extraHeaders: sanitizeExtraHeaders(customFormat.extraHeaders),
+        customAuth: {
+          authType: customFormat.authType,
+          authHeaderName: customFormat.authHeaderName,
+          authPrefix: customFormat.authPrefix,
+        },
+        body: requestBody,
+      }),
+      signal,
+    });
+  } else {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...sanitizeExtraHeaders(customFormat.extraHeaders),
+    };
+    const cleanKey = apiKey && apiKey !== 'rork_builtin' ? apiKey : '';
+    if (cleanKey && customFormat.authType !== 'none') {
+      if (customFormat.authType === 'x-api-key') {
+        headers['x-api-key'] = cleanKey;
+      } else if (customFormat.authType === 'x-goog-api-key') {
+        headers['x-goog-api-key'] = cleanKey;
+      } else if (
+        customFormat.authType === 'custom-header' &&
+        customFormat.authHeaderName &&
+        isAllowedCustomHeaderName(customFormat.authHeaderName)
+      ) {
+        headers[customFormat.authHeaderName] = `${customFormat.authPrefix || ''}${cleanKey}`;
+      } else {
+        headers.Authorization = `Bearer ${cleanKey}`;
+      }
+    }
+    response = await fetch(expandedUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(requestBody),
+      signal,
+    });
+  }
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw new Error(`Custom Format Error (${response.status}): ${errText.slice(0, 320)}`);
+  }
+
+  const rawRespText = await response.text();
+  let data: any = null;
+  try {
+    data = JSON.parse(rawRespText);
+  } catch {
+    data = rawRespText;
+  }
+
+  const rawText = extractTextFromCustomResponse(data, customFormat.responseTextPath);
+  let textContent = rawText;
+  let toolCalls: { id: string; name: string; arguments: Record<string, any> }[] = [];
+
+  if (tools.length > 0 && textContent) {
+    const parsed = parseToolCallsFromText(textContent);
+    if (parsed.toolCalls.length > 0) {
+      textContent = parsed.cleanContent;
+      toolCalls = parsed.toolCalls;
+    }
+  }
+
+  const tokenUsage = extractActualTokenUsage(
+    typeof data === 'object' ? data : null,
+    JSON.stringify(requestBody),
+    textContent,
+    'custom',
+    safeModel,
+  );
+
+  return { content: textContent, toolCalls, tokenUsage };
+}
+
 async function callProviderDirect(
   provider: AIProviderType,
   apiKey: string,
@@ -1985,49 +2560,84 @@ async function callProviderDirect(
   systemPrompt: string,
   signal: AbortSignal,
   customEndpoint?: string,
-): Promise<{ content: string; toolCalls: { id: string; name: string; arguments: Record<string, any>; thoughtSignature?: string; extra_content?: Record<string, any> }[]; usedFallback?: boolean; fallbackProvider?: string }> {
+  customProtocol?: AIProtocolType | string,
+  customFormat?: CustomProviderFormat | null,
+): Promise<{ content: string; toolCalls: { id: string; name: string; arguments: Record<string, any>; thoughtSignature?: string; extra_content?: Record<string, any> }[]; usedFallback?: boolean; fallbackProvider?: string; tokenUsage?: TokenUsageRecord }> {
   const safeModel = resolveDefaultModel(provider, model);
-  switch (provider) {
-    case 'rork':
-      return await callRork(messages, systemPrompt, tools, safeModel, signal);
-    case 'openai':
-      return await callOpenAI(apiKey, safeModel, messages, tools, systemPrompt, signal);
+
+  // If user activated a Custom Format adapter (explicit protocol or enabled format on custom/any endpoint)
+  if (
+    customFormat &&
+    customFormat.enabled &&
+    customFormat.chatUrl &&
+    (provider === 'custom' || customProtocol === 'custom-format')
+  ) {
+    return await callCustomFormat(
+      customFormat,
+      apiKey,
+      safeModel,
+      messages,
+      tools,
+      systemPrompt,
+      signal,
+    );
+  }
+
+  if (provider === 'rork') {
+    return await callRork(messages, systemPrompt, tools, safeModel, signal);
+  }
+  if (provider === 'openrouter') {
+    return await callOpenRouter(apiKey, safeModel, messages, tools, systemPrompt, signal);
+  }
+
+  const providerConfig = AI_PROVIDERS.find(p => p.id === provider);
+  const rawEndpoint =
+    provider === 'custom'
+      ? (customEndpoint || '').trim()
+      : (providerConfig?.baseUrl || '').trim();
+
+  if (provider === 'custom' && !rawEndpoint) {
+    throw new Error('Custom Endpoint URL is missing. Please enter an endpoint URL in Settings.');
+  }
+
+  const protocol: ResolvedProtocolType =
+    provider === 'custom'
+      ? detectEndpointProtocol(rawEndpoint, customProtocol === 'custom-format' ? 'auto' : customProtocol)
+      : detectEndpointProtocol(rawEndpoint, providerConfig?.protocol || 'openai-chat');
+
+  const preferProxyOnWeb = providerConfig?.preferProxyOnWeb ?? (provider === 'custom');
+
+  switch (protocol) {
     case 'anthropic':
-      return await callAnthropic(apiKey, safeModel, messages, tools, systemPrompt, signal);
+      return await callAnthropic(apiKey, safeModel, messages, tools, systemPrompt, signal, rawEndpoint || undefined, {
+        preferProxyOnWeb,
+      });
     case 'gemini':
-      return await callGemini(apiKey, safeModel, messages, tools, systemPrompt, signal);
-    case 'groq':
-      return await callOpenAI(apiKey, safeModel, messages, tools, systemPrompt, signal, 'https://api.groq.com/openai');
-    case 'openrouter':
-      return await callOpenRouter(apiKey, safeModel, messages, tools, systemPrompt, signal);
-    case 'nvidia':
-      return await callOpenAI(
-        apiKey,
-        safeModel,
-        messages,
-        tools,
-        systemPrompt,
-        signal,
-        'https://integrate.api.nvidia.com',
-        { preferProxyOnWeb: true },
-      );
-    case 'custom': {
-      if (!customEndpoint || !customEndpoint.trim()) {
-        throw new Error('Custom Endpoint URL is missing. Please enter an OpenAI-compatible endpoint URL in Settings.');
-      }
-      return await callOpenAI(
-        apiKey,
-        safeModel,
-        messages,
-        tools,
-        systemPrompt,
-        signal,
-        customEndpoint,
-        { preferProxyOnWeb: true },
-      );
-    }
+      return await callGemini(apiKey, safeModel, messages, tools, systemPrompt, signal, rawEndpoint || undefined, {
+        preferProxyOnWeb,
+      });
+    case 'cohere':
+      return await callCohere(apiKey, safeModel, messages, tools, systemPrompt, signal, rawEndpoint || undefined, {
+        preferProxyOnWeb,
+      });
+    case 'ollama':
+      return await callOllama(apiKey, safeModel, messages, tools, systemPrompt, signal, rawEndpoint || undefined);
+    case 'openai-responses':
+      return await callOpenAIResponses(apiKey, safeModel, messages, tools, systemPrompt, signal, rawEndpoint || undefined, {
+        preferProxyOnWeb,
+      });
+    case 'openai-chat':
     default:
-      throw new Error('Unknown provider: ' + provider);
+      return await callOpenAI(
+        apiKey,
+        safeModel,
+        messages,
+        tools,
+        systemPrompt,
+        signal,
+        rawEndpoint || undefined,
+        { preferProxyOnWeb },
+      );
   }
 }
 
@@ -2041,7 +2651,7 @@ export async function callAI(
   customEndpoint?: string,
   fallbackSettings?: Record<string, string>,
 ): Promise<{ content: string; toolCalls: { id: string; name: string; arguments: Record<string, any>; thoughtSignature?: string; extra_content?: Record<string, any> }[]; usedFallback?: boolean; fallbackProvider?: string; tokenUsage?: TokenUsageRecord }> {
-  if (!apiKey && provider !== 'rork' && provider !== 'custom') {
+  if (!apiKey && provider !== 'rork' && provider !== 'custom' && provider !== 'ollama') {
     throw new Error('API key missing. Please configure in settings.\n\nTip: Choose "AI for Free" or "Studio AI" as provider for free usage!');
   }
 
@@ -2054,6 +2664,18 @@ export async function callAI(
   }
 
   const safeModel = resolveDefaultModel(provider, model);
+  const customProtocol = fallbackSettings?.customProtocol as AIProtocolType | undefined;
+  let customFormat: CustomProviderFormat | null = null;
+  if (fallbackSettings?.customFormatJson) {
+    try {
+      const parsedFmt = JSON.parse(fallbackSettings.customFormatJson);
+      if (parsedFmt && typeof parsedFmt === 'object' && parsedFmt.enabled && parsedFmt.chatUrl) {
+        customFormat = parsedFmt as CustomProviderFormat;
+      }
+    } catch {
+      customFormat = null;
+    }
+  }
   const compressedMessages = compressAndSanitizeMessagesForAPI(messages, { maxToolLength: MAX_TOOL_RESULT_LENGTH });
   const allowLearningTools = Array.isArray(tools) && tools.some(t => isLearningTool(t.name));
   const promptTextForAccounting = compressedMessages.map(m => m.content || '').join('\n') + '\n' + systemPrompt;
@@ -2079,7 +2701,18 @@ export async function callAI(
 
     for (let attempt = 0; attempt < maxRetries; attempt++) {
       try {
-        const result = await callProviderDirect(provider, apiKey, safeModel, compressedMessages, tools, systemPrompt, controller.signal, customEndpoint);
+        const result = await callProviderDirect(
+          provider,
+          apiKey,
+          safeModel,
+          compressedMessages,
+          tools,
+          systemPrompt,
+          controller.signal,
+          customEndpoint,
+          customProtocol,
+          customFormat,
+        );
         if (!result.content && (!result.toolCalls || result.toolCalls.length === 0)) {
           throw new Error('Empty response received from model (No text, no tools).');
         }

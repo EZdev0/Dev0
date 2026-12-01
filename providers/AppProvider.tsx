@@ -9,6 +9,7 @@ import {
   ToolPermission,
   TOOL_REGISTRY,
   AIProviderType,
+  getProviderApiKey,
   isLearningTool,
   isLearningEnabled,
   syncLearningSettings,
@@ -1343,21 +1344,11 @@ export const [AppProvider, useApp] = createContextHook(() => {
     maskedPoolKey?: string;
   } => {
     const prov = settings.selectedProvider as AIProviderType;
-    let directKey = '';
-    switch (prov) {
-      case 'rork': directKey = 'rork_builtin'; break;
-      case 'openai': directKey = settings.openaiKey || ''; break;
-      case 'anthropic': directKey = settings.anthropicKey || ''; break;
-      case 'gemini': directKey = settings.geminiKey || ''; break;
-      case 'groq': directKey = settings.groqKey || ''; break;
-      case 'openrouter': directKey = settings.openrouterKey || ''; break;
-      case 'nvidia': directKey = settings.nvidiaKey || ''; break;
-      case 'custom': directKey = settings.customKey || ''; break;
-    }
+    const directKey = getProviderApiKey(settings, prov);
 
     const pool = freePoolStateRef.current;
     // Check if user has a dedicated or shared Free Pool key available
-    if (pool.poolEnabled && (!directKey || prov === 'rork')) {
+    if (pool.poolEnabled && (!directKey || prov === 'rork') && prov !== 'ollama') {
       const match = selectActivePoolKeyForUser(pool.sharedKeys, pool.currentUserId, prov);
       if (match) {
         return {
@@ -1370,7 +1361,7 @@ export const [AppProvider, useApp] = createContextHook(() => {
       }
     }
 
-    if (directKey) {
+    if (directKey || prov === 'ollama') {
       return { provider: prov, apiKey: directKey, model: settings.selectedModel };
     }
 
@@ -1394,14 +1385,29 @@ export const [AppProvider, useApp] = createContextHook(() => {
   }, [resolveEffectiveProviderAndKey]);
 
   const getFallbackSettings = useCallback((): Record<string, string> => {
+    const dynamicKeys: Record<string, string> = {};
+    if (settings.providerKeys) {
+      for (const [k, v] of Object.entries(settings.providerKeys)) {
+        if (typeof v === 'string' && v.trim()) {
+          dynamicKeys[k] = v.trim();
+          dynamicKeys[`${k}Key`] = v.trim();
+        }
+      }
+    }
     return {
-      openaiKey: settings.openaiKey || '',
-      anthropicKey: settings.anthropicKey || '',
-      geminiKey: settings.geminiKey || '',
-      groqKey: settings.groqKey || '',
-      openrouterKey: settings.openrouterKey || '',
-      nvidiaKey: settings.nvidiaKey || '',
-      customKey: settings.customKey || '',
+      ...dynamicKeys,
+      openaiKey: settings.openaiKey || dynamicKeys.openai || '',
+      anthropicKey: settings.anthropicKey || dynamicKeys.anthropic || '',
+      geminiKey: settings.geminiKey || dynamicKeys.gemini || '',
+      groqKey: settings.groqKey || dynamicKeys.groq || '',
+      openrouterKey: settings.openrouterKey || dynamicKeys.openrouter || '',
+      nvidiaKey: settings.nvidiaKey || dynamicKeys.nvidia || '',
+      customKey: settings.customKey || dynamicKeys.custom || '',
+      customProtocol: settings.customProtocol || 'auto',
+      customFormatJson:
+        settings.customFormat && settings.customFormat.enabled
+          ? JSON.stringify(settings.customFormat)
+          : '',
     };
   }, [settings]);
 

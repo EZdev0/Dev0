@@ -190,6 +190,9 @@ require('../__tests__/utils/endpoint-and-tools-audit.test.ts');
 // 12. Load Full-System Security, All 9 API Routes, All 47 Tools Parity & Owner Governance test
 require('../__tests__/integration/full-system-security-and-parity.test.ts');
 
+// 13. Load Multi-Protocol AI Architecture & All 21 Providers test
+require('../__tests__/utils/multi-protocol-providers.test.ts');
+
 (async () => {
   for (const item of testQueue) {
     if (item.type === 'suite') {

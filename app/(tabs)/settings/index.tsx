@@ -14,84 +14,34 @@ import { useRouter } from 'expo-router';
 import { IDE } from '@/constants/colors';
 import { useApp } from '@/providers/AppProvider';
 import SponsorBanner from '@/components/SponsorBanner';
-import { AI_PROVIDERS, PERSONAS } from '@/types';
+import AdvancedProviderDiagnostics, {
+  ModelDiscoveryDiagnostics,
+} from '@/components/AdvancedProviderDiagnostics';
 import {
+  AI_PROVIDERS,
+  AIProtocolType,
+  buildProviderKeyUpdate,
+  CustomProviderFormat,
+  getProviderApiKey,
+  PERSONAS,
+} from '@/types';
+import {
+  detectEndpointProtocol,
   isLocalEndpointUrl,
-  resolveOpenAIChatCompletionsUrl,
-  resolveOpenAIModelsUrl,
+  resolveProviderChatUrl,
+  resolveProviderModelsUrl,
 } from '@/utils/url-safety';
 
-interface ProviderMeta {
-  desc: string;
-  endpoint?: string;
-  modelHint?: string;
-  pricing?: string;
-}
-
-const PROVIDER_INFO: Record<string, ProviderMeta> = {
-  rork: {
-    desc: 'Free AI directly in Dev0. No API key required.',
-    pricing: 'Completely free',
-  },
-  groq: {
-    desc: 'Extremely fast inference with Groq Hardware. Free API key available.',
-    endpoint: 'https://console.groq.com/keys',
-    modelHint: 'llama-3.3-70b-versatile',
-    pricing: 'Free (with limits)',
-  },
-  gemini: {
-    desc: 'Google AI models with generous free tier.',
-    endpoint: 'https://aistudio.google.com/app/apikey',
-    modelHint: 'gemini-2.0-flash',
-    pricing: 'Free (with limits)',
-  },
-  openai: {
-    desc: 'GPT-4o and GPT-4o Mini by OpenAI.',
-    endpoint: 'https://platform.openai.com/api-keys',
-    modelHint: 'gpt-4o',
-    pricing: 'Paid',
-  },
-  anthropic: {
-    desc: 'Claude Sonnet 4 and Claude 3.5 Haiku by Anthropic.',
-    endpoint: 'https://console.anthropic.com/settings/keys',
-    modelHint: 'claude-sonnet-4',
-    pricing: 'Paid',
-  },
-  nvidia: {
-    desc: 'High performance inference via NVIDIA NIM.',
-    endpoint: 'https://build.nvidia.com/explore/discover',
-    modelHint: 'Llama models running on NVIDIA infra.',
-  },
-  openrouter: {
-    desc: 'Access to many models via one key. Free and paid options.',
-    endpoint: 'https://openrouter.ai/keys',
-    modelHint: 'llama-3.3-70b (Free)',
-    pricing: 'Free + Paid',
-  },
-  custom: {
-    desc: 'Custom OpenAI-compatible endpoint for local LLMs or other services.',
-    pricing: 'Variable',
-  },
-};
-
-const KEY_MAP: Record<string, string> = {
-  groq: 'groqKey',
-  gemini: 'geminiKey',
-  openai: 'openaiKey',
-  anthropic: 'anthropicKey',
-  openrouter: 'openrouterKey',
-  nvidia: 'nvidiaKey',
-  custom: 'customKey',
-};
-
-const KEY_PLACEHOLDER: Record<string, string> = {
-  groq: 'gsk_...',
-  gemini: 'AIza...',
-  openai: 'sk-...',
-  anthropic: 'sk-ant-...',
-  openrouter: 'sk-or-...',
-  custom: 'Your API key',
-};
+const PROTOCOL_OPTIONS: { id: AIProtocolType; label: string; hint: string }[] = [
+  { id: 'auto', label: 'Auto-Detect', hint: 'Auto-probes protocol & paths' },
+  { id: 'openai-chat', label: 'OpenAI Chat', hint: '/v1/chat/completions' },
+  { id: 'openai-responses', label: 'OpenAI Responses', hint: '/v1/responses' },
+  { id: 'anthropic', label: 'Anthropic', hint: '/v1/messages (x-api-key)' },
+  { id: 'gemini', label: 'Gemini Native', hint: '/v1beta/models' },
+  { id: 'cohere', label: 'Cohere v2', hint: '/v2/chat' },
+  { id: 'ollama', label: 'Ollama Native', hint: '/api/chat & /api/tags' },
+  { id: 'custom-format', label: 'Custom Format', hint: 'Custom Script / JSON Adapter' },
+];
 
 export default function SettingsScreen() {
   const router = useRouter();
@@ -107,16 +57,20 @@ export default function SettingsScreen() {
   } = useApp();
 
   const [showKeys, setShowKeys] = useState<Record<string, boolean>>({});
-  const [customModels, setCustomModels] = useState<{ id: string; name: string }[]>([]);
-  const [customModelsEndpoint, setCustomModelsEndpoint] = useState<string>('');
+  const [providerModelsCache, setProviderModelsCache] = useState<
+    Record<string, { endpoint: string; protocol: string; models: { id: string; name: string }[] }>
+  >({});
   const [modelsFetchStatus, setModelsFetchStatus] = useState<{
     ok: boolean;
     count?: number;
+    protocol?: string;
     message: string;
   } | null>(null);
-  const [openRouterModels, setOpenRouterModels] = useState<{ id: string; name: string }[]>([]);
+  const [lastDiscoveryDiagnostics, setLastDiscoveryDiagnostics] =
+    useState<ModelDiscoveryDiagnostics | null>(null);
   const [isLoadingModels, setIsLoadingModels] = useState(false);
   const [showProviderPicker, setShowProviderPicker] = useState<boolean>(false);
+  const [providerSearchQuery, setProviderSearchQuery] = useState<string>('');
   const [showModelPicker, setShowModelPicker] = useState<boolean>(false);
   const [modelSearchQuery, setModelSearchQuery] = useState<string>('');
   const [activeSection, setActiveSection] = useState<'main' | 'beta'>('main');
@@ -170,19 +124,41 @@ export default function SettingsScreen() {
     return Boolean(ep) && !isLocalEndpointUrl(ep);
   }, [settings.customEndpoint]);
 
-  const currentProvider = useMemo(() => {
-    const base = AI_PROVIDERS.find(p => p.id === settings.selectedProvider) ?? AI_PROVIDERS[0];
-    if (settings.selectedProvider === 'custom') {
-      const currentEp = (settings.customEndpoint || '').trim();
-      const hasFreshModels = customModels.length > 0 && customModelsEndpoint === currentEp;
+  const activeProviderConfig = useMemo(
+    () => AI_PROVIDERS.find(p => p.id === settings.selectedProvider) ?? AI_PROVIDERS[0],
+    [settings.selectedProvider],
+  );
 
+  const activeEndpointForProvider = useMemo(() => {
+    if (settings.selectedProvider === 'custom') {
+      return (settings.customEndpoint || '').trim();
+    }
+    return (activeProviderConfig.baseUrl || '').trim();
+  }, [settings.selectedProvider, settings.customEndpoint, activeProviderConfig.baseUrl]);
+
+  const activeProtocolForProvider = useMemo(() => {
+    const explicit =
+      settings.selectedProvider === 'custom'
+        ? settings.customProtocol || 'auto'
+        : activeProviderConfig.protocol || 'openai-chat';
+    return detectEndpointProtocol(activeEndpointForProvider, explicit);
+  }, [settings.selectedProvider, settings.customProtocol, activeProviderConfig.protocol, activeEndpointForProvider]);
+
+  const currentProvider = useMemo(() => {
+    const base = activeProviderConfig;
+    const cached = providerModelsCache[base.id];
+    const hasFreshModels =
+      Boolean(cached) &&
+      cached.models.length > 0 &&
+      (base.id !== 'custom' || cached.endpoint === activeEndpointForProvider);
+
+    if (base.id === 'custom') {
       if (hasFreshModels) {
         if (isRemoteCustomEndpoint) {
-          // Remote API: show ONLY the endpoint's real models (never pollute with local Ollama/LM Studio presets)
-          return { ...base, models: customModels };
+          return { ...base, models: cached.models };
         }
         const mergedMap = new Map<string, { id: string; name: string }>();
-        for (const m of customModels) mergedMap.set(m.id, m);
+        for (const m of cached.models) mergedMap.set(m.id, m);
         for (const m of base.models) {
           if (!mergedMap.has(m.id)) mergedMap.set(m.id, m);
         }
@@ -190,7 +166,6 @@ export default function SettingsScreen() {
       }
 
       if (isRemoteCustomEndpoint) {
-        // Remote endpoint has not returned models yet: hide hardcoded local Ollama/LM Studio models
         const manualId = (settings.selectedModel || '').trim();
         const manualList =
           manualId && !builtInLocalPlaceholderIds.has(manualId)
@@ -198,26 +173,29 @@ export default function SettingsScreen() {
             : [];
         return { ...base, models: manualList };
       }
+      return base;
     }
-    if (settings.selectedProvider === 'openrouter' && openRouterModels.length > 0) {
+
+    if (hasFreshModels) {
+      // Show live models from the provider first, then append curated defaults if not duplicated
       const mergedMap = new Map<string, { id: string; name: string }>();
-      for (const m of base.models) mergedMap.set(m.id, m);
-      for (const m of openRouterModels) {
+      for (const m of cached.models) mergedMap.set(m.id, m);
+      for (const m of base.models) {
         if (!mergedMap.has(m.id)) mergedMap.set(m.id, m);
       }
       return { ...base, models: Array.from(mergedMap.values()) };
     }
+
     return base;
   }, [
-    settings.selectedProvider,
-    settings.customEndpoint,
-    settings.selectedModel,
-    customModels,
-    customModelsEndpoint,
+    activeProviderConfig,
+    activeEndpointForProvider,
+    providerModelsCache,
     isRemoteCustomEndpoint,
+    settings.selectedModel,
     builtInLocalPlaceholderIds,
-    openRouterModels,
   ]);
+
   const currentModel = useMemo(
     () =>
       currentProvider?.models?.find(m => m.id === settings.selectedModel) ??
@@ -234,153 +212,269 @@ export default function SettingsScreen() {
     );
   }, [currentProvider, modelSearchQuery]);
 
-  const refreshCustomEndpointModels = useCallback(async (endpointOverride?: string) => {
-    const ep = (endpointOverride ?? settings.customEndpoint ?? '').trim();
-    if (!ep) {
-      setCustomModels([]);
-      setCustomModelsEndpoint('');
-      setModelsFetchStatus(null);
-      return;
-    }
+  const filteredProviders = useMemo(() => {
+    const q = providerSearchQuery.trim().toLowerCase();
+    if (!q) return AI_PROVIDERS;
+    return AI_PROVIDERS.filter(
+      p =>
+        p.name.toLowerCase().includes(q) ||
+        p.id.toLowerCase().includes(q) ||
+        p.protocol.toLowerCase().includes(q) ||
+        (p.description || '').toLowerCase().includes(q),
+    );
+  }, [providerSearchQuery]);
 
-    setIsLoadingModels(true);
-    setModelsFetchStatus(null);
-
-    const normalizeRawModels = (rawList: any[]): { id: string; name: string }[] => {
-      const seen = new Set<string>();
-      const out: { id: string; name: string }[] = [];
-      for (const item of rawList) {
-        const id = String(typeof item === 'string' ? item : (item?.id || item?.model || item?.name || '')).trim();
-        if (!id || seen.has(id)) continue;
-        seen.add(id);
-        const name = String(typeof item === 'string' ? item : (item?.name || item?.id || id)).trim();
-        out.push({ id, name });
+  const refreshProviderModels = useCallback(
+    async (
+      providerIdOverride?: string,
+      endpointOverride?: string,
+      protocolOverride?: AIProtocolType,
+      customFormatOverride?: CustomProviderFormat | null,
+    ) => {
+      const targetProviderId = providerIdOverride ?? settings.selectedProvider;
+      const provConfig = AI_PROVIDERS.find(p => p.id === targetProviderId);
+      if (!provConfig || provConfig.supportsModelDiscovery === false) {
+        setModelsFetchStatus(null);
+        return;
       }
-      return out.sort((a, b) => a.id.localeCompare(b.id));
-    };
 
-    try {
-      let rawList: any[] = [];
-      let errorMsg = '';
+      const activeCustomFmt =
+        customFormatOverride !== undefined
+          ? customFormatOverride
+          : settings.customFormat?.enabled
+            ? settings.customFormat
+            : null;
+
+      const ep = (
+        endpointOverride ??
+        (targetProviderId === 'custom'
+          ? activeCustomFmt?.modelsUrl || settings.customEndpoint
+          : provConfig.baseUrl) ??
+        ''
+      ).trim();
+
+      if (!ep) {
+        setModelsFetchStatus(null);
+        return;
+      }
+
+      const explicitProtocol =
+        protocolOverride ??
+        (targetProviderId === 'custom' ? settings.customProtocol || 'auto' : provConfig.protocol);
+      const resolvedProtocol = detectEndpointProtocol(
+        ep,
+        explicitProtocol === 'custom-format' ? 'auto' : explicitProtocol,
+      );
+      const apiKey = getProviderApiKey(settings, targetProviderId);
       const isLocal = isLocalEndpointUrl(ep);
 
-      // For local Ollama / LM Studio / vLLM, try direct browser fetch first (works even when hosted on Netlify)
-      if (isLocal) {
-        try {
-          const directUrl = resolveOpenAIModelsUrl(ep);
-          const directHeaders: Record<string, string> = { Accept: 'application/json' };
-          if (settings.customKey?.trim()) {
-            directHeaders.Authorization = `Bearer ${settings.customKey.trim()}`;
-          }
-          const directRes = await fetch(directUrl, { method: 'GET', headers: directHeaders });
-          if (directRes.ok) {
-            const directJson = await directRes.json().catch(() => null);
-            rawList = Array.isArray(directJson)
-              ? directJson
-              : Array.isArray(directJson?.data)
-                ? directJson.data
-                : Array.isArray(directJson?.models)
-                  ? directJson.models
-                  : [];
-          } else {
-            errorMsg = `Local server returned HTTP ${directRes.status}`;
-          }
-        } catch {
-          // Fall through to /api/models for local dev server setups
-        }
-      }
+      setIsLoadingModels(true);
+      setModelsFetchStatus(null);
 
-      if (rawList.length === 0) {
-        const proxyRes = await fetch('/api/models', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+      const normalizeRawModels = (rawList: any[]): { id: string; name: string }[] => {
+        const seen = new Set<string>();
+        const out: { id: string; name: string }[] = [];
+        for (const item of rawList) {
+          const rawId = String(
+            typeof item === 'string' ? item : (item?.id || item?.model || item?.name || ''),
+          ).trim();
+          const id = rawId.replace(/^models\//i, '');
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          const name = String(
+            typeof item === 'string'
+              ? item
+              : (item?.display_name || item?.displayName || item?.name || id),
+          ).trim();
+          out.push({ id, name });
+        }
+        return out.sort((a, b) => a.id.localeCompare(b.id));
+      };
+
+      try {
+        let rawList: any[] = [];
+        let errorMsg = '';
+        let detectedProto = resolvedProtocol;
+
+        // For local Ollama / LM Studio / vLLM, try direct browser fetch first (works even on Netlify)
+        if (isLocal) {
+          const localCandidates: { url: string; proto: string }[] =
+            resolvedProtocol === 'ollama'
+              ? [
+                  { url: resolveProviderModelsUrl(ep, 'ollama'), proto: 'ollama' },
+                  { url: resolveProviderModelsUrl(ep, 'openai-chat'), proto: 'openai-chat' },
+                ]
+              : [
+                  { url: resolveProviderModelsUrl(ep, resolvedProtocol), proto: resolvedProtocol },
+                  ...(ep.includes(':11434')
+                    ? [{ url: resolveProviderModelsUrl(ep, 'ollama'), proto: 'ollama' }]
+                    : []),
+                ];
+
+          for (const candidate of localCandidates) {
+            if (rawList.length > 0) break;
+            try {
+              const directHeaders: Record<string, string> = { Accept: 'application/json' };
+              if (apiKey && apiKey !== 'rork_builtin') {
+                directHeaders.Authorization = `Bearer ${apiKey}`;
+              }
+              const directRes = await fetch(candidate.url, { method: 'GET', headers: directHeaders });
+              if (directRes.ok) {
+                const directJson = await directRes.json().catch(() => null);
+                rawList = Array.isArray(directJson)
+                  ? directJson
+                  : Array.isArray(directJson?.data)
+                    ? directJson.data
+                    : Array.isArray(directJson?.models)
+                      ? directJson.models
+                      : [];
+                if (rawList.length > 0) {
+                  detectedProto = candidate.proto as typeof resolvedProtocol;
+                }
+              } else {
+                errorMsg = `Local server returned HTTP ${directRes.status}`;
+              }
+            } catch {
+              // Fall through to /api/models
+            }
+          }
+        }
+
+        // Universal CORS-safe multi-protocol discovery & auto-probe via /api/models
+        if (rawList.length === 0) {
+          const proxyRes = await fetch('/api/models', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              endpoint: ep,
+              apiKey: apiKey === 'rork_builtin' ? '' : apiKey,
+              protocol: explicitProtocol,
+              autoProbe: true,
+              customFormat:
+                activeCustomFmt && (explicitProtocol === 'custom-format' || targetProviderId === 'custom')
+                  ? activeCustomFmt
+                  : undefined,
+            }),
+          });
+          const data = await proxyRes.json().catch(() => ({ data: [] }));
+          if (data?.diagnostics) {
+            setLastDiscoveryDiagnostics(data.diagnostics as ModelDiscoveryDiagnostics);
+          }
+          if (data?.protocol) {
+            detectedProto = data.protocol;
+          }
+          if (Array.isArray(data?.data) && data.data.length > 0) {
+            rawList = data.data;
+          } else if (data?.error) {
+            errorMsg = String(data.error);
+          } else if (data?.warning) {
+            errorMsg = String(data.warning);
+          }
+        }
+
+        // Direct fallback for OpenRouter if static hosting lacks /api/models
+        if (rawList.length === 0 && targetProviderId === 'openrouter') {
+          try {
+            const directOr = await fetch('https://openrouter.ai/api/v1/models');
+            if (directOr.ok) {
+              const orJson = await directOr.json().catch(() => ({ data: [] }));
+              if (Array.isArray(orJson?.data)) rawList = orJson.data;
+            }
+          } catch {
+            // ignore
+          }
+        }
+
+        const normalized = normalizeRawModels(rawList);
+        setProviderModelsCache(prev => ({
+          ...prev,
+          [targetProviderId]: {
             endpoint: ep,
-            apiKey: settings.customKey || '',
-          }),
-        });
-        const data = await proxyRes.json().catch(() => ({ data: [] }));
-        if (Array.isArray(data?.data) && data.data.length > 0) {
-          rawList = data.data;
-        } else if (data?.error) {
-          errorMsg = String(data.error);
-        } else if (data?.warning) {
-          errorMsg = String(data.warning);
-        }
-      }
+            protocol: detectedProto,
+            models: normalized,
+          },
+        }));
 
-      const normalized = normalizeRawModels(rawList);
-      setCustomModelsEndpoint(ep);
-      setCustomModels(normalized);
-
-      if (normalized.length > 0) {
-        setModelsFetchStatus({
-          ok: true,
-          count: normalized.length,
-          message: `Loaded ${normalized.length} model${normalized.length === 1 ? '' : 's'} from endpoint`,
-        });
-        const currentSelected = (settings.selectedModel || '').trim();
-        const shouldAutoSelect =
-          !currentSelected ||
-          (!isLocal && builtInLocalPlaceholderIds.has(currentSelected));
-        if (shouldAutoSelect) {
-          updateSettings({ selectedModel: normalized[0].id });
+        if (normalized.length > 0) {
+          setModelsFetchStatus({
+            ok: true,
+            count: normalized.length,
+            protocol: detectedProto,
+            message: `Loaded ${normalized.length} live model${normalized.length === 1 ? '' : 's'} (${detectedProto})`,
+          });
+          if (targetProviderId === settings.selectedProvider) {
+            const currentSelected = (settings.selectedModel || '').trim();
+            const shouldAutoSelect =
+              !currentSelected ||
+              (targetProviderId === 'custom' && !isLocal && builtInLocalPlaceholderIds.has(currentSelected));
+            if (shouldAutoSelect) {
+              updateSettings({ selectedModel: normalized[0].id });
+            }
+          }
+        } else {
+          setModelsFetchStatus({
+            ok: false,
+            protocol: detectedProto,
+            message:
+              errorMsg ||
+              'No live models returned. Verify your API key/endpoint or enter a Model ID manually.',
+          });
         }
-      } else {
+      } catch (e: any) {
         setModelsFetchStatus({
           ok: false,
-          message:
-            errorMsg ||
-            'No models returned by /models. Check your API key/endpoint or type the Model ID manually below.',
+          message: e?.message || 'Could not fetch models from provider endpoint.',
         });
+      } finally {
+        setIsLoadingModels(false);
       }
-    } catch (e: any) {
-      setCustomModels([]);
-      setCustomModelsEndpoint(ep);
-      setModelsFetchStatus({
-        ok: false,
-        message: e?.message || 'Could not fetch models from endpoint.',
-      });
-    } finally {
-      setIsLoadingModels(false);
-    }
-  }, [settings.customEndpoint, settings.customKey, settings.selectedModel, builtInLocalPlaceholderIds, updateSettings]);
+    },
+    [
+      settings,
+      builtInLocalPlaceholderIds,
+      updateSettings,
+    ],
+  );
+
+  const currentKeyValue = getProviderApiKey(settings, settings.selectedProvider);
 
   useEffect(() => {
     let active = true;
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const provId = settings.selectedProvider;
+    const provConfig = AI_PROVIDERS.find(p => p.id === provId);
+    if (!provConfig || provConfig.supportsModelDiscovery === false) {
+      setModelsFetchStatus(null);
+      return;
+    }
 
-    const fetchOpenRouter = async () => {
-      if (openRouterModels.length > 0) return;
-      setIsLoadingModels(true);
-      try {
-        const res = await fetch('https://openrouter.ai/api/v1/models');
-        const data = await res.json();
-        if (active && data?.data) {
-          setOpenRouterModels(data.data.map((m: any) => ({ id: m.id, name: m.name || m.id })));
-        }
-      } catch (e) {
-        console.log('[Settings] Error fetching OpenRouter models:', e);
-      } finally {
-        if (active) setIsLoadingModels(false);
-      }
-    };
+    const canFetchWithoutKey =
+      provId === 'openrouter' ||
+      provId === 'ollama' ||
+      (provId === 'custom' && Boolean(settings.customEndpoint?.trim()));
+    const hasKeyForDiscovery = Boolean(currentKeyValue && currentKeyValue !== 'rork_builtin');
 
-    if (settings.selectedProvider === 'openrouter') {
-      fetchOpenRouter();
-    } else if (settings.selectedProvider === 'custom' && settings.customEndpoint?.trim()) {
+    if (canFetchWithoutKey || hasKeyForDiscovery) {
       debounceTimer = setTimeout(() => {
         if (active) {
-          refreshCustomEndpointModels(settings.customEndpoint);
+          refreshProviderModels(provId);
         }
-      }, 600);
+      }, 650);
+    } else {
+      setModelsFetchStatus(null);
     }
 
     return () => {
       active = false;
       if (debounceTimer) clearTimeout(debounceTimer);
     };
-  }, [settings.selectedProvider, settings.customEndpoint, settings.customKey, openRouterModels.length, refreshCustomEndpointModels]);
+  }, [
+    settings.selectedProvider,
+    settings.customEndpoint,
+    settings.customProtocol,
+    currentKeyValue,
+    refreshProviderModels,
+  ]);
 
   const toggleKeyVisibility = useCallback((key: string) => {
     setShowKeys(prev => ({ ...prev, [key]: !prev[key] }));
@@ -395,6 +489,7 @@ export default function SettingsScreen() {
       });
     }
     setModelSearchQuery('');
+    setModelsFetchStatus(null);
     setShowProviderPicker(false);
   }, [updateSettings]);
 
@@ -413,20 +508,20 @@ export default function SettingsScreen() {
     }
   }, []);
 
-  const currentKeyField = KEY_MAP[settings.selectedProvider] as keyof typeof settings | undefined;
-  const currentKeyValue = currentKeyField ? (settings[currentKeyField] as string) || '' : '';
   const needsApiKey = settings.selectedProvider !== 'rork';
-  const providerInfo = PROVIDER_INFO[settings.selectedProvider] ?? PROVIDER_INFO.custom;
 
   const configuredProviderCount = useMemo(() => {
-    let count = 1;
-    if (settings.groqKey) count++;
-    if (settings.geminiKey) count++;
-    if (settings.openaiKey) count++;
-    if (settings.anthropicKey) count++;
-    if (settings.openrouterKey) count++;
-    if (settings.nvidiaKey) count++;
-    if (settings.customEndpoint?.trim()) count++;
+    let count = 1; // Studio AI Free
+    for (const p of AI_PROVIDERS) {
+      if (p.id === 'rork') continue;
+      if (p.id === 'custom') {
+        if (settings.customEndpoint?.trim()) count++;
+      } else if (p.id === 'ollama') {
+        continue;
+      } else if (getProviderApiKey(settings, p.id)) {
+        count++;
+      }
+    }
     return count;
   }, [settings]);
 
@@ -567,19 +662,35 @@ export default function SettingsScreen() {
                   <Text style={styles.activeProviderModel}>
                     {currentModel?.name ?? 'No Model'} ({currentModel?.id ?? settings.selectedModel})
                   </Text>
-                  {providerInfo?.pricing && (
-                    <View style={[
-                      styles.pricingBadge,
-                      currentProvider?.free ? styles.pricingBadgeFree : styles.pricingBadgePaid,
-                    ]}>
-                      <Text style={[
-                        styles.pricingBadgeText,
-                        currentProvider?.free ? styles.pricingTextFree : styles.pricingTextPaid,
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+                    {activeProviderConfig.pricing && (
+                      <View style={[
+                        styles.pricingBadge,
+                        currentProvider?.free ? styles.pricingBadgeFree : styles.pricingBadgePaid,
                       ]}>
-                        {providerInfo.pricing}
+                        <Text style={[
+                          styles.pricingBadgeText,
+                          currentProvider?.free ? styles.pricingTextFree : styles.pricingTextPaid,
+                        ]}>
+                          {activeProviderConfig.pricing}
+                        </Text>
+                      </View>
+                    )}
+                    <View
+                      style={{
+                        paddingHorizontal: 7,
+                        paddingVertical: 2,
+                        borderRadius: 6,
+                        backgroundColor: IDE.primary + '1A',
+                        borderWidth: 1,
+                        borderColor: IDE.primary + '40',
+                      }}
+                    >
+                      <Text style={{ fontSize: 10, fontWeight: '700', color: IDE.primary }}>
+                        Protocol: {activeProtocolForProvider}
                       </Text>
                     </View>
-                  )}
+                  </View>
                 </View>
               </View>
 
@@ -598,11 +709,9 @@ export default function SettingsScreen() {
                       style={styles.keyInput}
                       value={currentKeyValue}
                       onChangeText={(v) => {
-                        if (currentKeyField) {
-                          updateSettings({ [currentKeyField]: v } as any);
-                        }
+                        updateSettings(buildProviderKeyUpdate(settings, settings.selectedProvider, v));
                       }}
-                      placeholder={KEY_PLACEHOLDER[settings.selectedProvider] || 'API Key'}
+                      placeholder={activeProviderConfig.keyPlaceholder || 'API Key'}
                       placeholderTextColor={IDE.muted}
                       secureTextEntry={!showKeys[settings.selectedProvider]}
                       autoCapitalize="none"
@@ -626,45 +735,153 @@ export default function SettingsScreen() {
                         <CircleCheck size={12} color={IDE.accent} />
                         <Text style={styles.keyConfiguredText}>Configured</Text>
                       </View>
+                    ) : settings.selectedProvider === 'ollama' ? (
+                      <View style={styles.keyConfigured}>
+                        <CircleCheck size={12} color={IDE.accent} />
+                        <Text style={styles.keyConfiguredText}>Local (Key Optional)</Text>
+                      </View>
                     ) : (
                       <View style={styles.keyMissing}>
                         <Circle size={12} color={IDE.muted} />
                         <Text style={styles.keyMissingText}>Not configured</Text>
                       </View>
                     )}
-                    {providerInfo?.endpoint && (
-                      <TouchableOpacity
-                        style={styles.getKeyBtn}
-                        onPress={() => Linking.openURL(providerInfo.endpoint!)}
-                        activeOpacity={0.7}
-                      >
-                        <ExternalLink size={11} color={IDE.primary} />
-                        <Text style={styles.getKeyBtnText}>Get Key</Text>
-                      </TouchableOpacity>
-                    )}
+
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                      {activeProviderConfig.supportsModelDiscovery !== false && settings.selectedProvider !== 'custom' && (
+                        <TouchableOpacity
+                          onPress={() => refreshProviderModels(settings.selectedProvider)}
+                          disabled={isLoadingModels}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 4,
+                            paddingHorizontal: 9,
+                            paddingVertical: 4,
+                            borderRadius: 6,
+                            backgroundColor: IDE.primary + '1A',
+                            borderWidth: 1,
+                            borderColor: IDE.primary + '60',
+                            opacity: isLoadingModels ? 0.6 : 1,
+                          }}
+                          activeOpacity={0.7}
+                        >
+                          <RefreshCw size={10} color={IDE.primary} />
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: IDE.primary }}>
+                            {isLoadingModels ? 'Loading...' : 'Fetch Models'}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                      {activeProviderConfig.docsUrl && (
+                        <TouchableOpacity
+                          style={styles.getKeyBtn}
+                          onPress={() => Linking.openURL(activeProviderConfig.docsUrl!)}
+                          activeOpacity={0.7}
+                        >
+                          <ExternalLink size={11} color={IDE.primary} />
+                          <Text style={styles.getKeyBtnText}>Get Key</Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
                   </View>
+                </View>
+              )}
+
+              {settings.selectedProvider !== 'custom' && modelsFetchStatus && (
+                <View
+                  style={{
+                    backgroundColor: modelsFetchStatus.ok ? IDE.accent + '18' : IDE.warning + '18',
+                    borderWidth: 1,
+                    borderColor: modelsFetchStatus.ok ? IDE.accent + '50' : IDE.warning + '60',
+                    borderRadius: 8,
+                    paddingHorizontal: 10,
+                    paddingVertical: 7,
+                    marginTop: 8,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: '600',
+                      color: modelsFetchStatus.ok ? IDE.accent : IDE.warning,
+                    }}
+                  >
+                    {modelsFetchStatus.ok ? '✓ ' : '⚠ '}
+                    {modelsFetchStatus.message}
+                  </Text>
                 </View>
               )}
 
               {settings.selectedProvider === 'custom' && (
                 <View style={styles.customSection}>
-                  <Text style={styles.fieldLabel}>Local Model & LM Studio / Ollama Quick Presets</Text>
+                  <Text style={styles.fieldLabel}>Protocol Type (All Protocols Supported)</Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+                    {PROTOCOL_OPTIONS.map((proto) => {
+                      const active = (settings.customProtocol || 'auto') === proto.id;
+                      return (
+                        <TouchableOpacity
+                          key={proto.id}
+                          onPress={() => {
+                            updateSettings({ customProtocol: proto.id });
+                            if (settings.customEndpoint?.trim()) {
+                              refreshProviderModels('custom', settings.customEndpoint, proto.id);
+                            }
+                          }}
+                          style={{
+                            paddingHorizontal: 9,
+                            paddingVertical: 6,
+                            borderRadius: 8,
+                            borderWidth: 1,
+                            borderColor: active ? IDE.primary : IDE.border,
+                            backgroundColor: active ? IDE.primary + '22' : IDE.bg,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              fontWeight: '700',
+                              color: active ? IDE.primary : IDE.text,
+                            }}
+                          >
+                            {proto.label}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+
+                  <Text style={styles.fieldLabel}>Quick Endpoint Presets</Text>
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
                     {[
                       {
                         label: 'LM Studio (1234)',
                         endpoint: 'http://localhost:1234/v1',
-                        model: 'lmstudio-community/qwen2.5-coder-14b-instruct',
+                        protocol: 'openai-chat' as AIProtocolType,
+                        model: 'lmstudio-local',
                       },
                       {
-                        label: 'Ollama Local (11434)',
-                        endpoint: 'http://localhost:11434/v1',
-                        model: 'ollama/qwen2.5-coder:14b',
+                        label: 'Ollama Native (11434)',
+                        endpoint: 'http://localhost:11434',
+                        protocol: 'ollama' as AIProtocolType,
+                        model: 'qwen2.5-coder:7b',
                       },
                       {
-                        label: 'Local Model / vLLM (8000)',
+                        label: 'vLLM / Local (8000)',
                         endpoint: 'http://localhost:8000/v1',
+                        protocol: 'openai-chat' as AIProtocolType,
                         model: 'local-model',
+                      },
+                      {
+                        label: 'OpenAI Responses',
+                        endpoint: 'https://api.openai.com/v1/responses',
+                        protocol: 'openai-responses' as AIProtocolType,
+                        model: 'gpt-4.1',
+                      },
+                      {
+                        label: 'Anthropic Relay',
+                        endpoint: 'https://api.anthropic.com/v1',
+                        protocol: 'anthropic' as AIProtocolType,
+                        model: 'claude-sonnet-4-20250514',
                       },
                     ].map((preset) => {
                       const activePreset = settings.customEndpoint === preset.endpoint;
@@ -674,9 +891,10 @@ export default function SettingsScreen() {
                           onPress={() => {
                             updateSettings({
                               customEndpoint: preset.endpoint,
+                              customProtocol: preset.protocol,
                               selectedModel: preset.model,
                             });
-                            refreshCustomEndpointModels(preset.endpoint);
+                            refreshProviderModels('custom', preset.endpoint, preset.protocol);
                           }}
                           style={{
                             paddingHorizontal: 10,
@@ -701,19 +919,19 @@ export default function SettingsScreen() {
                     })}
                   </View>
 
-                  <Text style={styles.fieldLabel}>Endpoint URL (OpenAI /v1 compatible)</Text>
+                  <Text style={styles.fieldLabel}>Endpoint URL (Any OpenAI / Anthropic / Gemini / Cohere / Ollama API)</Text>
                   <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', marginBottom: 8 }}>
                     <TextInput
                       style={[styles.inputField, { flex: 1 }]}
                       value={settings.customEndpoint}
                       onChangeText={(v) => updateSettings({ customEndpoint: v })}
-                      placeholder="https://api.example.com/v1 or http://localhost:1234/v1"
+                      placeholder="https://api.example.com/v1 or http://localhost:11434"
                       placeholderTextColor={IDE.muted}
                       autoCapitalize="none"
                       autoCorrect={false}
                     />
                     <TouchableOpacity
-                      onPress={() => refreshCustomEndpointModels(settings.customEndpoint)}
+                      onPress={() => refreshProviderModels('custom', settings.customEndpoint, settings.customProtocol || 'auto')}
                       disabled={isLoadingModels}
                       style={{
                         flexDirection: 'row',
@@ -749,15 +967,16 @@ export default function SettingsScreen() {
                       }}
                     >
                       <Text style={{ fontSize: 10, color: IDE.muted, fontFamily: 'monospace' }} numberOfLines={1}>
-                        Chat: POST {resolveOpenAIChatCompletionsUrl(settings.customEndpoint)}
+                        Chat: POST {resolveProviderChatUrl(settings.customEndpoint, activeProtocolForProvider, settings.selectedModel)}
                       </Text>
                       <Text style={{ fontSize: 10, color: IDE.muted, fontFamily: 'monospace' }} numberOfLines={1}>
-                        Models: GET {resolveOpenAIModelsUrl(settings.customEndpoint)}
+                        Models: GET {resolveProviderModelsUrl(settings.customEndpoint, activeProtocolForProvider)}
                       </Text>
                       <Text style={{ fontSize: 10, color: IDE.accent }}>
+                        Protocol: {activeProtocolForProvider} •{' '}
                         {isLocalEndpointUrl(settings.customEndpoint)
-                          ? 'Mode: Direct browser fetch (Local LLM)'
-                          : 'Mode: CORS-safe server proxy (External API)'}
+                          ? 'Direct browser fetch (Local LLM)'
+                          : 'CORS-safe server proxy (External API)'}
                       </Text>
                     </View>
                   )}
@@ -792,7 +1011,7 @@ export default function SettingsScreen() {
                     style={styles.inputField}
                     value={settings.selectedModel}
                     onChangeText={(v) => updateSettings({ selectedModel: v })}
-                    placeholder="e.g., gpt-4o, claude-3.7-sonnet, qwen2.5-coder:14b"
+                    placeholder="e.g., gpt-4.1, claude-sonnet-4-20250514, gemini-2.5-flash, qwen2.5-coder:7b"
                     placeholderTextColor={IDE.muted}
                     autoCapitalize="none"
                     autoCorrect={false}
@@ -832,11 +1051,51 @@ export default function SettingsScreen() {
               </TouchableOpacity>
             </View>
 
+            <AdvancedProviderDiagnostics
+              settings={settings}
+              updateSettings={updateSettings}
+              lastDiscoveryDiagnostics={lastDiscoveryDiagnostics}
+              lastModelsError={modelsFetchStatus && !modelsFetchStatus.ok ? modelsFetchStatus.message : null}
+              isLoadingModels={isLoadingModels}
+              onProbeModels={refreshProviderModels}
+              onNotify={(msg) => {
+                setCopyFeedback(msg);
+                setTimeout(() => setCopyFeedback(null), 2600);
+              }}
+            />
+
             {showProviderPicker && (
               <View style={styles.providerList}>
-                {AI_PROVIDERS.map(p => {
+                <View
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 8,
+                    borderBottomWidth: 1,
+                    borderBottomColor: IDE.border,
+                    backgroundColor: IDE.bg,
+                  }}
+                >
+                  <TextInput
+                    style={{
+                      backgroundColor: IDE.surface,
+                      borderWidth: 1,
+                      borderColor: providerSearchQuery.trim() ? IDE.primary : IDE.border,
+                      borderRadius: 8,
+                      paddingHorizontal: 10,
+                      paddingVertical: 8,
+                      color: IDE.text,
+                      fontSize: 12,
+                    }}
+                    value={providerSearchQuery}
+                    onChangeText={setProviderSearchQuery}
+                    placeholder={`Search ${AI_PROVIDERS.length} providers (OpenAI, Claude, Gemini, DeepSeek, Ollama...)`}
+                    placeholderTextColor={IDE.muted}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                  />
+                </View>
+                {filteredProviders.map(p => {
                   const isActive = settings.selectedProvider === p.id;
-                  const pInfo = PROVIDER_INFO[p.id];
                   const isExpanded = expandedProviderInfo === p.id;
                   return (
                     <View key={p.id} style={[styles.providerListItem, isActive && styles.providerListItemActive]}>
@@ -863,9 +1122,9 @@ export default function SettingsScreen() {
                                 </View>
                               )}
                             </View>
-                            {pInfo?.pricing && (
-                              <Text style={styles.providerListPricing}>{pInfo.pricing}</Text>
-                            )}
+                            <Text style={styles.providerListPricing}>
+                              {p.pricing ? `${p.pricing} • ` : ''}Protocol: {p.protocol}
+                            </Text>
                           </View>
                         </View>
                         <TouchableOpacity
@@ -877,23 +1136,32 @@ export default function SettingsScreen() {
                         </TouchableOpacity>
                       </TouchableOpacity>
 
-                      {isExpanded && pInfo && (
+                      {isExpanded && (
                         <View style={styles.providerInfoExpanded}>
-                          <Text style={styles.providerInfoDesc}>{pInfo.desc}</Text>
-                          {pInfo.endpoint && (
+                          {p.description ? <Text style={styles.providerInfoDesc}>{p.description}</Text> : null}
+                          {p.baseUrl && (
                             <TouchableOpacity
                               style={styles.providerInfoEndpoint}
-                              onPress={() => handleCopyEndpoint(pInfo.endpoint!)}
+                              onPress={() => handleCopyEndpoint(p.baseUrl!)}
                               activeOpacity={0.7}
                             >
                               <Copy size={10} color={IDE.muted} />
                               <Text style={styles.providerInfoEndpointText} numberOfLines={1}>
-                                {pInfo.endpoint}
+                                {p.baseUrl}
                               </Text>
                             </TouchableOpacity>
                           )}
-                          {pInfo.modelHint && (
-                            <Text style={styles.providerInfoHint}>Recommended: {pInfo.modelHint}</Text>
+                          {p.docsUrl && (
+                            <TouchableOpacity
+                              style={styles.providerInfoEndpoint}
+                              onPress={() => Linking.openURL(p.docsUrl!)}
+                              activeOpacity={0.7}
+                            >
+                              <ExternalLink size={10} color={IDE.primary} />
+                              <Text style={[styles.providerInfoEndpointText, { color: IDE.primary }]} numberOfLines={1}>
+                                {p.docsUrl}
+                              </Text>
+                            </TouchableOpacity>
                           )}
                         </View>
                       )}
@@ -929,15 +1197,32 @@ export default function SettingsScreen() {
                     }}
                     value={modelSearchQuery}
                     onChangeText={setModelSearchQuery}
-                    placeholder={`Search ${currentProvider?.models?.length ?? 0} models by name or provider ID...`}
+                    placeholder={`Search ${currentProvider?.models?.length ?? 0} models or type any Model ID...`}
                     placeholderTextColor={IDE.muted}
                     autoCapitalize="none"
                     autoCorrect={false}
                   />
                   {modelSearchQuery.trim().length > 0 && (
-                    <Text style={{ fontSize: 11, fontWeight: '800', color: '#FACC15' }}>
-                      Found {filteredProviderModels.length} matching model{filteredProviderModels.length === 1 ? '' : 's'} for &quot;{modelSearchQuery.trim()}&quot;
-                    </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <Text style={{ fontSize: 11, fontWeight: '800', color: '#FACC15', flex: 1 }}>
+                        Found {filteredProviderModels.length} matching model{filteredProviderModels.length === 1 ? '' : 's'}
+                      </Text>
+                      <TouchableOpacity
+                        onPress={() => handleModelChange(modelSearchQuery.trim())}
+                        style={{
+                          paddingHorizontal: 9,
+                          paddingVertical: 4,
+                          borderRadius: 6,
+                          backgroundColor: IDE.primary + '20',
+                          borderWidth: 1,
+                          borderColor: IDE.primary,
+                        }}
+                      >
+                        <Text style={{ fontSize: 10, fontWeight: '700', color: IDE.primary }}>
+                          Use &quot;{modelSearchQuery.trim()}&quot;
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
                   )}
                 </View>
 
@@ -945,12 +1230,12 @@ export default function SettingsScreen() {
                   <View style={{ padding: 14, alignItems: 'center', gap: 8 }}>
                     <Text style={{ fontSize: 12, color: '#FACC15', fontWeight: '700', textAlign: 'center' }}>
                       {modelSearchQuery.trim()
-                        ? `No models matched "${modelSearchQuery}".`
-                        : 'No remote models loaded yet for this endpoint.'}
+                        ? `No listed models matched "${modelSearchQuery}". Tap "Use" above to select it directly.`
+                        : 'No live models loaded yet for this provider.'}
                     </Text>
-                    {!modelSearchQuery.trim() && settings.selectedProvider === 'custom' && Boolean(settings.customEndpoint?.trim()) && (
+                    {!modelSearchQuery.trim() && activeProviderConfig.supportsModelDiscovery !== false && (
                       <TouchableOpacity
-                        onPress={() => refreshCustomEndpointModels(settings.customEndpoint)}
+                        onPress={() => refreshProviderModels(settings.selectedProvider)}
                         style={{
                           paddingHorizontal: 12,
                           paddingVertical: 7,
@@ -961,7 +1246,7 @@ export default function SettingsScreen() {
                         }}
                       >
                         <Text style={{ fontSize: 11, fontWeight: '700', color: IDE.primary }}>
-                          Fetch Models from Endpoint
+                          Fetch Live Models
                         </Text>
                       </TouchableOpacity>
                     )}
@@ -1010,13 +1295,13 @@ export default function SettingsScreen() {
           <View style={styles.section}>
             <Text style={styles.sectionTitle}>ADDITIONAL API KEYS</Text>
             <Text style={styles.sectionSubtitle}>
-              For auto-fallback on rate limits.
+              Configure backup keys for automatic fallback on rate limits.
             </Text>
 
-            {AI_PROVIDERS.filter(p => p.id !== 'rork' && p.id !== 'custom' && p.id !== settings.selectedProvider).map(p => {
-              const keyField = KEY_MAP[p.id] as keyof typeof settings;
-              const keyValue = keyField ? (settings[keyField] as string) || '' : '';
-              const pInfo = PROVIDER_INFO[p.id];
+            {AI_PROVIDERS.filter(
+              p => p.id !== 'rork' && p.id !== 'custom' && p.id !== 'ollama' && p.id !== settings.selectedProvider,
+            ).map(p => {
+              const keyValue = getProviderApiKey(settings, p.id);
               return (
                 <View key={p.id} style={styles.extraKeyCard}>
                   <View style={styles.extraKeyHeader}>
@@ -1036,8 +1321,8 @@ export default function SettingsScreen() {
                     <TextInput
                       style={styles.keyInputSm}
                       value={keyValue}
-                      onChangeText={(v) => updateSettings({ [keyField]: v } as any)}
-                      placeholder={KEY_PLACEHOLDER[p.id] || '...'}
+                      onChangeText={(v) => updateSettings(buildProviderKeyUpdate(settings, p.id, v))}
+                      placeholder={p.keyPlaceholder || '...'}
                       placeholderTextColor={IDE.muted}
                       secureTextEntry={!showKeys[p.id]}
                       autoCapitalize="none"
@@ -1051,10 +1336,10 @@ export default function SettingsScreen() {
                       {showKeys[p.id] ? <EyeOff size={14} color={IDE.muted} /> : <Eye size={14} color={IDE.muted} />}
                     </TouchableOpacity>
                   </View>
-                  {pInfo?.endpoint && !keyValue && (
+                  {p.docsUrl && !keyValue && (
                     <TouchableOpacity
                       style={styles.getKeyLinkSm}
-                      onPress={() => Linking.openURL(pInfo.endpoint!)}
+                      onPress={() => Linking.openURL(p.docsUrl!)}
                       activeOpacity={0.7}
                     >
                       <ExternalLink size={10} color={IDE.primary} />

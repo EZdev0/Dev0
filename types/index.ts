@@ -90,6 +90,40 @@ export interface SkillTriggerOverrideConfig {
   keywords: string[];
 }
 
+export type AIProtocolType =
+  | 'auto'
+  | 'openai-chat'
+  | 'openai-responses'
+  | 'anthropic'
+  | 'gemini'
+  | 'cohere'
+  | 'ollama'
+  | 'custom-format';
+
+export type CustomAuthType =
+  | 'bearer'
+  | 'x-api-key'
+  | 'x-goog-api-key'
+  | 'custom-header'
+  | 'none';
+
+export interface CustomProviderFormat {
+  enabled: boolean;
+  name: string;
+  chatUrl: string;
+  modelsUrl: string;
+  method?: 'POST' | 'GET';
+  authType: CustomAuthType;
+  authHeaderName?: string;
+  authPrefix?: string;
+  extraHeaders?: Record<string, string>;
+  requestBodyTemplate: string;
+  responseTextPath: string;
+  modelsResponsePath?: string;
+  modelIdField?: string;
+  modelNameField?: string;
+}
+
 export interface AppSettings {
   openaiKey: string;
   anthropicKey: string;
@@ -99,6 +133,9 @@ export interface AppSettings {
   nvidiaKey: string;
   customEndpoint: string;
   customKey: string;
+  customProtocol?: AIProtocolType;
+  customFormat?: CustomProviderFormat | null;
+  providerKeys?: Record<string, string>;
   selectedProvider: string;
   selectedModel: string;
   fontSize: number;
@@ -191,11 +228,41 @@ export interface AgentPlan {
   dismissed?: boolean;
 }
 
-export type AIProviderType = 'rork' | 'openai' | 'anthropic' | 'gemini' | 'groq' | 'openrouter' | 'nvidia' | 'custom';
+export type AIProviderType =
+  | 'rork'
+  | 'openai'
+  | 'anthropic'
+  | 'gemini'
+  | 'groq'
+  | 'openrouter'
+  | 'nvidia'
+  | 'deepseek'
+  | 'mistral'
+  | 'xai'
+  | 'cohere'
+  | 'together'
+  | 'fireworks'
+  | 'cerebras'
+  | 'perplexity'
+  | 'huggingface'
+  | 'zhipu'
+  | 'moonshot'
+  | 'siliconflow'
+  | 'ollama'
+  | 'custom';
 
 export interface AIProviderConfig {
   id: AIProviderType;
   name: string;
+  protocol: AIProtocolType;
+  baseUrl?: string;
+  modelsUrl?: string;
+  docsUrl?: string;
+  pricing?: string;
+  description?: string;
+  keyPlaceholder?: string;
+  preferProxyOnWeb?: boolean;
+  supportsModelDiscovery?: boolean;
   models: { id: string; name: string }[];
   free?: boolean;
   keyHint?: string;
@@ -205,8 +272,12 @@ export const AI_PROVIDERS: AIProviderConfig[] = [
   {
     id: 'rork',
     name: 'Studio AI (Dev0 Free)',
+    protocol: 'openai-chat',
     free: true,
+    pricing: 'Completely free',
+    description: 'Free AI directly in Dev0. No API key required.',
     keyHint: 'No API key required – ready to use immediately!',
+    supportsModelDiscovery: false,
     models: [
       { id: 'rork-default', name: 'Dev0 Studio AI (Free)' },
     ],
@@ -214,20 +285,37 @@ export const AI_PROVIDERS: AIProviderConfig[] = [
   {
     id: 'groq',
     name: 'Groq ★ Free Tier',
+    protocol: 'openai-chat',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    modelsUrl: 'https://api.groq.com/openai/v1/models',
+    docsUrl: 'https://console.groq.com/keys',
+    pricing: 'Free (with limits)',
+    description: 'Ultra-fast inference on Groq LPU hardware with generous free tier.',
+    keyPlaceholder: 'gsk_...',
+    preferProxyOnWeb: false,
+    supportsModelDiscovery: true,
     free: true,
     keyHint: 'console.groq.com/keys',
     models: [
       { id: 'llama-3.3-70b-versatile', name: 'Llama 3.3 70B Versatile (llama-3.3-70b-versatile)' },
       { id: 'llama-3.1-8b-instant', name: 'Llama 3.1 8B Instant (llama-3.1-8b-instant)' },
+      { id: 'qwen/qwen3-32b', name: 'Qwen 3 32B (qwen/qwen3-32b)' },
+      { id: 'meta-llama/llama-4-scout-17b-16e-instruct', name: 'Llama 4 Scout 17B (meta-llama/llama-4-scout-17b-16e-instruct)' },
       { id: 'deepseek-r1-distill-llama-70b', name: 'DeepSeek R1 Distill Llama 70B (deepseek-r1-distill-llama-70b)' },
-      { id: 'qwen-qwq-32b', name: 'Qwen QwQ 32B Reasoning (qwen-qwq-32b)' },
-      { id: 'gemma2-9b-it', name: 'Google Gemma 2 9B IT (gemma2-9b-it)' },
-      { id: 'mixtral-8x7b-32768', name: 'Mixtral 8x7B 32k (mixtral-8x7b-32768)' },
     ],
   },
   {
     id: 'gemini',
     name: 'Google Gemini ★ Free Tier',
+    protocol: 'gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    modelsUrl: 'https://generativelanguage.googleapis.com/v1beta/models',
+    docsUrl: 'https://aistudio.google.com/app/apikey',
+    pricing: 'Free (with limits)',
+    description: 'Google Gemini native protocol with free tier and live model discovery.',
+    keyPlaceholder: 'AIza...',
+    preferProxyOnWeb: false,
+    supportsModelDiscovery: true,
     free: true,
     keyHint: 'aistudio.google.com/app/apikey',
     models: [
@@ -235,14 +323,102 @@ export const AI_PROVIDERS: AIProviderConfig[] = [
       { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro Deep Reasoning (gemini-2.5-pro)' },
       { id: 'gemini-2.5-flash-lite', name: 'Gemini 2.5 Flash Lite (gemini-2.5-flash-lite)' },
       { id: 'gemini-2.0-flash', name: 'Gemini 2.0 Flash (gemini-2.0-flash)' },
-      { id: 'gemini-2.0-flash-lite', name: 'Gemini 2.0 Flash Lite (gemini-2.0-flash-lite)' },
-      { id: 'gemini-1.5-pro', name: 'Gemini 1.5 Pro (gemini-1.5-pro)' },
-      { id: 'gemini-1.5-flash', name: 'Gemini 1.5 Flash (gemini-1.5-flash)' },
+    ],
+  },
+  {
+    id: 'openrouter',
+    name: 'OpenRouter ★ Free Tier',
+    protocol: 'openai-chat',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    modelsUrl: 'https://openrouter.ai/api/v1/models',
+    docsUrl: 'https://openrouter.ai/keys',
+    pricing: 'Free + Paid',
+    description: 'Unified gateway to 300+ free and frontier models with one key.',
+    keyPlaceholder: 'sk-or-...',
+    preferProxyOnWeb: false,
+    supportsModelDiscovery: true,
+    free: true,
+    keyHint: 'openrouter.ai/keys',
+    models: [
+      { id: 'meta-llama/llama-3.3-70b-instruct:free', name: 'Llama 3.3 70B Free (meta-llama/llama-3.3-70b-instruct:free)' },
+      { id: 'qwen/qwen-2.5-coder-32b-instruct:free', name: 'Qwen 2.5 Coder 32B Free (qwen/qwen-2.5-coder-32b-instruct:free)' },
+      { id: 'deepseek/deepseek-r1:free', name: 'DeepSeek R1 Reasoning Free (deepseek/deepseek-r1:free)' },
+      { id: 'deepseek/deepseek-chat-v3-0324:free', name: 'DeepSeek V3 Chat Free (deepseek/deepseek-chat-v3-0324:free)' },
+      { id: 'google/gemini-2.0-flash-exp:free', name: 'Gemini 2.0 Flash Exp Free (google/gemini-2.0-flash-exp:free)' },
+    ],
+  },
+  {
+    id: 'cerebras',
+    name: 'Cerebras ★ Free Tier',
+    protocol: 'openai-chat',
+    baseUrl: 'https://api.cerebras.ai/v1',
+    modelsUrl: 'https://api.cerebras.ai/v1/models',
+    docsUrl: 'https://cloud.cerebras.ai/',
+    pricing: 'Free + Paid',
+    description: 'Wafer-scale ultra-fast inference (thousands of tokens/sec).',
+    keyPlaceholder: 'csk-...',
+    preferProxyOnWeb: true,
+    supportsModelDiscovery: true,
+    free: true,
+    keyHint: 'cloud.cerebras.ai',
+    models: [
+      { id: 'llama-3.3-70b', name: 'Llama 3.3 70B (llama-3.3-70b)' },
+      { id: 'qwen-3-32b', name: 'Qwen 3 32B (qwen-3-32b)' },
+      { id: 'gpt-oss-120b', name: 'GPT-OSS 120B (gpt-oss-120b)' },
+    ],
+  },
+  {
+    id: 'huggingface',
+    name: 'Hugging Face Router ★ Free Tier',
+    protocol: 'openai-chat',
+    baseUrl: 'https://router.huggingface.co/v1',
+    modelsUrl: 'https://router.huggingface.co/v1/models',
+    docsUrl: 'https://huggingface.co/settings/tokens',
+    pricing: 'Free + Paid',
+    description: 'Hugging Face serverless OpenAI-compatible inference router.',
+    keyPlaceholder: 'hf_...',
+    preferProxyOnWeb: true,
+    supportsModelDiscovery: true,
+    free: true,
+    keyHint: 'huggingface.co/settings/tokens',
+    models: [
+      { id: 'Qwen/Qwen2.5-Coder-32B-Instruct', name: 'Qwen 2.5 Coder 32B (Qwen/Qwen2.5-Coder-32B-Instruct)' },
+      { id: 'meta-llama/Llama-3.3-70B-Instruct', name: 'Llama 3.3 70B (meta-llama/Llama-3.3-70B-Instruct)' },
+      { id: 'deepseek-ai/DeepSeek-R1', name: 'DeepSeek R1 (deepseek-ai/DeepSeek-R1)' },
+    ],
+  },
+  {
+    id: 'siliconflow',
+    name: 'SiliconFlow ★ Free Tier',
+    protocol: 'openai-chat',
+    baseUrl: 'https://api.siliconflow.com/v1',
+    modelsUrl: 'https://api.siliconflow.com/v1/models',
+    docsUrl: 'https://cloud.siliconflow.com/account/ak',
+    pricing: 'Free + Paid',
+    description: 'Unified open-weight platform hosting DeepSeek, Qwen, GLM, and Llama.',
+    keyPlaceholder: 'sk-...',
+    preferProxyOnWeb: true,
+    supportsModelDiscovery: true,
+    free: true,
+    keyHint: 'cloud.siliconflow.com',
+    models: [
+      { id: 'deepseek-ai/DeepSeek-V3', name: 'DeepSeek V3 (deepseek-ai/DeepSeek-V3)' },
+      { id: 'deepseek-ai/DeepSeek-R1', name: 'DeepSeek R1 (deepseek-ai/DeepSeek-R1)' },
+      { id: 'Qwen/Qwen2.5-Coder-32B-Instruct', name: 'Qwen 2.5 Coder 32B (Qwen/Qwen2.5-Coder-32B-Instruct)' },
     ],
   },
   {
     id: 'openai',
     name: 'OpenAI',
+    protocol: 'openai-chat',
+    baseUrl: 'https://api.openai.com/v1',
+    modelsUrl: 'https://api.openai.com/v1/models',
+    docsUrl: 'https://platform.openai.com/api-keys',
+    pricing: 'Paid',
+    description: 'GPT-4.1, GPT-4o, o3-mini, and o4-mini by OpenAI.',
+    keyPlaceholder: 'sk-...',
+    preferProxyOnWeb: false,
+    supportsModelDiscovery: true,
     models: [
       { id: 'gpt-4o', name: 'GPT-4o Omni (gpt-4o)' },
       { id: 'gpt-4.1', name: 'GPT-4.1 Flagship (gpt-4.1)' },
@@ -255,7 +431,16 @@ export const AI_PROVIDERS: AIProviderConfig[] = [
   },
   {
     id: 'anthropic',
-    name: 'Anthropic',
+    name: 'Anthropic Claude',
+    protocol: 'anthropic',
+    baseUrl: 'https://api.anthropic.com/v1',
+    modelsUrl: 'https://api.anthropic.com/v1/models',
+    docsUrl: 'https://console.anthropic.com/settings/keys',
+    pricing: 'Paid',
+    description: 'Native Anthropic Messages protocol (/v1/messages & /v1/models).',
+    keyPlaceholder: 'sk-ant-...',
+    preferProxyOnWeb: true,
+    supportsModelDiscovery: true,
     models: [
       { id: 'claude-sonnet-4-20250514', name: 'Claude Sonnet 4 (claude-sonnet-4-20250514)' },
       { id: 'claude-3-7-sonnet-20250219', name: 'Claude 3.7 Sonnet (claude-3-7-sonnet-20250219)' },
@@ -264,45 +449,271 @@ export const AI_PROVIDERS: AIProviderConfig[] = [
     ],
   },
   {
+    id: 'deepseek',
+    name: 'DeepSeek',
+    protocol: 'openai-chat',
+    baseUrl: 'https://api.deepseek.com/v1',
+    modelsUrl: 'https://api.deepseek.com/v1/models',
+    docsUrl: 'https://platform.deepseek.com/api_keys',
+    pricing: 'Paid (Low Cost)',
+    description: 'DeepSeek Chat & Reasoner via official OpenAI-compatible API.',
+    keyPlaceholder: 'sk-...',
+    preferProxyOnWeb: true,
+    supportsModelDiscovery: true,
+    models: [
+      { id: 'deepseek-chat', name: 'DeepSeek Chat (deepseek-chat)' },
+      { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner R1 (deepseek-reasoner)' },
+    ],
+  },
+  {
+    id: 'mistral',
+    name: 'Mistral AI',
+    protocol: 'openai-chat',
+    baseUrl: 'https://api.mistral.ai/v1',
+    modelsUrl: 'https://api.mistral.ai/v1/models',
+    docsUrl: 'https://console.mistral.ai/api-keys/',
+    pricing: 'Free + Paid',
+    description: 'Mistral Large, Small, and Codestral European frontier models.',
+    keyPlaceholder: 'mistral-...',
+    preferProxyOnWeb: true,
+    supportsModelDiscovery: true,
+    free: true,
+    keyHint: 'console.mistral.ai',
+    models: [
+      { id: 'mistral-large-latest', name: 'Mistral Large Latest (mistral-large-latest)' },
+      { id: 'codestral-latest', name: 'Codestral Latest (codestral-latest)' },
+      { id: 'mistral-small-latest', name: 'Mistral Small Latest (mistral-small-latest)' },
+    ],
+  },
+  {
+    id: 'xai',
+    name: 'xAI (Grok)',
+    protocol: 'openai-chat',
+    baseUrl: 'https://api.x.ai/v1',
+    modelsUrl: 'https://api.x.ai/v1/models',
+    docsUrl: 'https://console.x.ai/',
+    pricing: 'Paid',
+    description: 'Grok models from xAI via OpenAI-compatible API.',
+    keyPlaceholder: 'xai-...',
+    preferProxyOnWeb: true,
+    supportsModelDiscovery: true,
+    models: [
+      { id: 'grok-3', name: 'Grok 3 (grok-3)' },
+      { id: 'grok-3-mini', name: 'Grok 3 Mini (grok-3-mini)' },
+      { id: 'grok-2-latest', name: 'Grok 2 Latest (grok-2-latest)' },
+    ],
+  },
+  {
     id: 'nvidia',
     name: 'NVIDIA NIM',
+    protocol: 'openai-chat',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    modelsUrl: 'https://integrate.api.nvidia.com/v1/models',
+    docsUrl: 'https://build.nvidia.com/explore/discover',
+    pricing: 'Free Credits + Paid',
+    description: 'High-performance inference via NVIDIA NIM (CORS-proxied on Web).',
+    keyPlaceholder: 'nvapi-...',
+    preferProxyOnWeb: true,
+    supportsModelDiscovery: true,
     keyHint: 'build.nvidia.com',
     models: [
       { id: 'meta/llama-3.3-70b-instruct', name: 'Llama 3.3 70B Instruct (meta/llama-3.3-70b-instruct)' },
       { id: 'meta/llama-3.1-405b-instruct', name: 'Llama 3.1 405B Instruct (meta/llama-3.1-405b-instruct)' },
-      { id: 'meta/llama-3.1-70b-instruct', name: 'Llama 3.1 70B Instruct (meta/llama-3.1-70b-instruct)' },
       { id: 'deepseek-ai/deepseek-r1', name: 'DeepSeek R1 NIM (deepseek-ai/deepseek-r1)' },
       { id: 'qwen/qwen2.5-coder-32b-instruct', name: 'Qwen 2.5 Coder 32B (qwen/qwen2.5-coder-32b-instruct)' },
     ],
   },
   {
-    id: 'openrouter',
-    name: 'OpenRouter ★ Free Tier',
-    free: true,
-    keyHint: 'openrouter.ai/keys',
+    id: 'cohere',
+    name: 'Cohere',
+    protocol: 'cohere',
+    baseUrl: 'https://api.cohere.com',
+    modelsUrl: 'https://api.cohere.com/v1/models',
+    docsUrl: 'https://dashboard.cohere.com/api-keys',
+    pricing: 'Free Trial + Paid',
+    description: 'Native Cohere v2 Chat protocol (/v2/chat & /v1/models).',
+    keyPlaceholder: 'cohere-key...',
+    preferProxyOnWeb: true,
+    supportsModelDiscovery: true,
     models: [
-      { id: 'meta-llama/llama-3.3-70b-instruct:free', name: 'Llama 3.3 70B Free (meta-llama/llama-3.3-70b-instruct:free)' },
-      { id: 'qwen/qwen-2.5-coder-32b-instruct:free', name: 'Qwen 2.5 Coder 32B Free (qwen/qwen-2.5-coder-32b-instruct:free)' },
-      { id: 'deepseek/deepseek-r1:free', name: 'DeepSeek R1 Reasoning Free (deepseek/deepseek-r1:free)' },
-      { id: 'deepseek/deepseek-chat-v3-0324:free', name: 'DeepSeek V3 Chat Free (deepseek/deepseek-chat-v3-0324:free)' },
-      { id: 'google/gemini-2.0-flash-exp:free', name: 'Gemini 2.0 Flash Exp Free (google/gemini-2.0-flash-exp:free)' },
-      { id: 'mistralai/mistral-7b-instruct:free', name: 'Mistral 7B Instruct Free (mistralai/mistral-7b-instruct:free)' },
-      { id: 'google/gemma-2-9b-it:free', name: 'Gemma 2 9B IT Free (google/gemma-2-9b-it:free)' },
+      { id: 'command-a-03-2025', name: 'Command A (command-a-03-2025)' },
+      { id: 'command-r-plus-08-2024', name: 'Command R+ (command-r-plus-08-2024)' },
+      { id: 'command-r-08-2024', name: 'Command R (command-r-08-2024)' },
+    ],
+  },
+  {
+    id: 'together',
+    name: 'Together AI',
+    protocol: 'openai-chat',
+    baseUrl: 'https://api.together.xyz/v1',
+    modelsUrl: 'https://api.together.xyz/v1/models',
+    docsUrl: 'https://api.together.xyz/settings/api-keys',
+    pricing: 'Paid',
+    description: 'Fast serverless cloud inference for open-weight models.',
+    keyPlaceholder: 'together-key...',
+    preferProxyOnWeb: true,
+    supportsModelDiscovery: true,
+    models: [
+      { id: 'meta-llama/Llama-3.3-70B-Instruct-Turbo', name: 'Llama 3.3 70B Turbo (meta-llama/Llama-3.3-70B-Instruct-Turbo)' },
+      { id: 'Qwen/Qwen2.5-Coder-32B-Instruct', name: 'Qwen 2.5 Coder 32B (Qwen/Qwen2.5-Coder-32B-Instruct)' },
+      { id: 'deepseek-ai/DeepSeek-R1', name: 'DeepSeek R1 (deepseek-ai/DeepSeek-R1)' },
+    ],
+  },
+  {
+    id: 'fireworks',
+    name: 'Fireworks AI',
+    protocol: 'openai-chat',
+    baseUrl: 'https://api.fireworks.ai/inference/v1',
+    modelsUrl: 'https://api.fireworks.ai/inference/v1/models',
+    docsUrl: 'https://fireworks.ai/account/api-keys',
+    pricing: 'Paid',
+    description: 'Low-latency production inference for open-weight models.',
+    keyPlaceholder: 'fw_...',
+    preferProxyOnWeb: true,
+    supportsModelDiscovery: true,
+    models: [
+      { id: 'accounts/fireworks/models/llama-v3p3-70b-instruct', name: 'Llama 3.3 70B (accounts/fireworks/models/llama-v3p3-70b-instruct)' },
+      { id: 'accounts/fireworks/models/deepseek-r1', name: 'DeepSeek R1 (accounts/fireworks/models/deepseek-r1)' },
+      { id: 'accounts/fireworks/models/qwen2p5-coder-32b-instruct', name: 'Qwen 2.5 Coder 32B (accounts/fireworks/models/qwen2p5-coder-32b-instruct)' },
+    ],
+  },
+  {
+    id: 'perplexity',
+    name: 'Perplexity',
+    protocol: 'openai-chat',
+    baseUrl: 'https://api.perplexity.ai',
+    docsUrl: 'https://www.perplexity.ai/settings/api',
+    pricing: 'Paid',
+    description: 'Real-time web-grounded Sonar search & reasoning models.',
+    keyPlaceholder: 'pplx-...',
+    preferProxyOnWeb: true,
+    supportsModelDiscovery: false,
+    models: [
+      { id: 'sonar-pro', name: 'Sonar Pro (sonar-pro)' },
+      { id: 'sonar', name: 'Sonar (sonar)' },
+      { id: 'sonar-reasoning-pro', name: 'Sonar Reasoning Pro (sonar-reasoning-pro)' },
+      { id: 'sonar-reasoning', name: 'Sonar Reasoning (sonar-reasoning)' },
+    ],
+  },
+  {
+    id: 'zhipu',
+    name: 'Zhipu AI (GLM)',
+    protocol: 'openai-chat',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    modelsUrl: 'https://open.bigmodel.cn/api/paas/v4/models',
+    docsUrl: 'https://open.bigmodel.cn/usercenter/apikeys',
+    pricing: 'Free Flash + Paid',
+    description: 'GLM-4 / GLM-4-Flash bilingual models via Zhipu v4 API.',
+    keyPlaceholder: 'zhipu-key...',
+    preferProxyOnWeb: true,
+    supportsModelDiscovery: true,
+    models: [
+      { id: 'glm-4-flash', name: 'GLM-4 Flash (glm-4-flash)' },
+      { id: 'glm-4-plus', name: 'GLM-4 Plus (glm-4-plus)' },
+      { id: 'glm-4-air', name: 'GLM-4 Air (glm-4-air)' },
+    ],
+  },
+  {
+    id: 'moonshot',
+    name: 'Moonshot AI (Kimi)',
+    protocol: 'openai-chat',
+    baseUrl: 'https://api.moonshot.ai/v1',
+    modelsUrl: 'https://api.moonshot.ai/v1/models',
+    docsUrl: 'https://platform.moonshot.ai/console/api-keys',
+    pricing: 'Paid',
+    description: 'Long-context Kimi & Moonshot coding models.',
+    keyPlaceholder: 'sk-...',
+    preferProxyOnWeb: true,
+    supportsModelDiscovery: true,
+    models: [
+      { id: 'kimi-k2-0711-preview', name: 'Kimi K2 Preview (kimi-k2-0711-preview)' },
+      { id: 'moonshot-v1-128k', name: 'Moonshot V1 128K (moonshot-v1-128k)' },
+      { id: 'moonshot-v1-32k', name: 'Moonshot V1 32K (moonshot-v1-32k)' },
+    ],
+  },
+  {
+    id: 'ollama',
+    name: 'Ollama (Local / Native)',
+    protocol: 'ollama',
+    baseUrl: 'http://localhost:11434',
+    modelsUrl: 'http://localhost:11434/api/tags',
+    docsUrl: 'https://ollama.com/download',
+    pricing: 'Local & Free',
+    description: 'Native Ollama protocol (/api/chat & /api/tags) with automatic /v1 fallback.',
+    keyPlaceholder: 'Optional (blank for local Ollama)',
+    preferProxyOnWeb: false,
+    supportsModelDiscovery: true,
+    free: true,
+    models: [
+      { id: 'qwen2.5-coder:7b', name: 'Qwen 2.5 Coder 7B (qwen2.5-coder:7b)' },
+      { id: 'llama3.2:latest', name: 'Llama 3.2 Latest (llama3.2:latest)' },
+      { id: 'deepseek-r1:8b', name: 'DeepSeek R1 8B (deepseek-r1:8b)' },
+      { id: 'codellama:7b', name: 'CodeLlama 7B (codellama:7b)' },
     ],
   },
   {
     id: 'custom',
-    name: 'Custom (Local Model / LM Studio / Ollama)',
+    name: 'Custom Endpoint (Any Protocol)',
+    protocol: 'auto',
+    pricing: 'Variable',
+    description: 'Connect any external gateway or local LLM using Auto, OpenAI Chat, OpenAI Responses, Anthropic, Gemini, Cohere, or Ollama protocol.',
+    keyPlaceholder: 'API Key (optional for local LLMs)',
+    preferProxyOnWeb: true,
+    supportsModelDiscovery: true,
     models: [
       { id: 'lmstudio-local', name: 'LM Studio Local Model (lmstudio-local)' },
       { id: 'qwen2.5-coder:7b', name: 'Ollama Qwen 2.5 Coder 7B (qwen2.5-coder:7b)' },
       { id: 'llama3.2:latest', name: 'Ollama Llama 3.2 Local (llama3.2:latest)' },
       { id: 'deepseek-r1:8b', name: 'Ollama DeepSeek R1 8B Local (deepseek-r1:8b)' },
       { id: 'codellama:7b', name: 'Ollama CodeLlama 7B (codellama:7b)' },
-      { id: 'custom', name: 'Custom OpenAI-Compatible Endpoint Model (custom)' },
+      { id: 'custom', name: 'Custom Model (custom)' },
     ],
   },
 ];
+
+export const LEGACY_PROVIDER_KEY_FIELD: Partial<Record<AIProviderType, keyof AppSettings>> = {
+  openai: 'openaiKey',
+  anthropic: 'anthropicKey',
+  gemini: 'geminiKey',
+  groq: 'groqKey',
+  openrouter: 'openrouterKey',
+  nvidia: 'nvidiaKey',
+  custom: 'customKey',
+};
+
+export function getProviderApiKey(
+  settings: Partial<AppSettings> | undefined | null,
+  providerId: string,
+): string {
+  if (!settings || !providerId) return '';
+  if (providerId === 'rork') return 'rork_builtin';
+  const legacyField = LEGACY_PROVIDER_KEY_FIELD[providerId as AIProviderType];
+  if (legacyField) {
+    const val = settings[legacyField];
+    if (typeof val === 'string' && val.trim()) return val.trim();
+  }
+  const mapVal = settings.providerKeys?.[providerId];
+  return typeof mapVal === 'string' ? mapVal.trim() : '';
+}
+
+export function buildProviderKeyUpdate(
+  currentSettings: AppSettings,
+  providerId: string,
+  newValue: string,
+): Partial<AppSettings> {
+  const legacyField = LEGACY_PROVIDER_KEY_FIELD[providerId as AIProviderType];
+  const nextProviderKeys = {
+    ...(currentSettings.providerKeys || {}),
+    [providerId]: newValue,
+  };
+  if (legacyField) {
+    return {
+      [legacyField]: newValue,
+      providerKeys: nextProviderKeys,
+    } as Partial<AppSettings>;
+  }
+  return { providerKeys: nextProviderKeys };
+}
 
 export const PERSONAS: { id: string; name: string; description: string }[] = [
   { id: 'standard', name: 'Standard', description: 'General Coding Assistant' },
@@ -490,6 +901,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   nvidiaKey: '',
   customEndpoint: '',
   customKey: '',
+  customProtocol: 'auto',
+  providerKeys: {},
   selectedProvider: 'rork',
   selectedModel: 'rork-default',
   fontSize: 14,

@@ -187,6 +187,7 @@ function normalizeOpenAIEndpointRoot(rawEndpoint: string): {
 /**
  * Resolves any user-provided OpenAI-compatible base or leaf URL cleanly to its
  * `/chat/completions` endpoint without EVER creating double `/v1/v1` or `/v1/chat/v1`.
+ * Also handles Perplexity's `/chat/completions` root (no `/v1` segment).
  */
 export function resolveOpenAIChatCompletionsUrl(rawEndpoint: string): string {
   const { isRelative, alreadyChatCompletions, base } = normalizeOpenAIEndpointRoot(rawEndpoint);
@@ -194,6 +195,17 @@ export function resolveOpenAIChatCompletionsUrl(rawEndpoint: string): string {
   if (isRelative || alreadyChatCompletions) return base;
 
   const stripped = base.replace(/\/(?:chat\/completions|chat|completions|models|responses)$/i, '');
+
+  // Perplexity serves directly at https://api.perplexity.ai/chat/completions (no /v1)
+  try {
+    const parsed = new URL(stripped);
+    if (parsed.hostname.toLowerCase() === 'api.perplexity.ai' && (parsed.pathname === '' || parsed.pathname === '/')) {
+      return `${stripped}/chat/completions`;
+    }
+  } catch {
+    // ignore
+  }
+
   if (/\/v\d+(?:beta|alpha)?(?:\/openai)?$/i.test(stripped)) {
     return `${stripped}/chat/completions`;
   }
@@ -214,6 +226,186 @@ export function resolveOpenAIModelsUrl(rawEndpoint: string): string {
     return `${stripped}/models`;
   }
   return `${stripped}/v1/models`;
+}
+
+export type ResolvedProtocolType =
+  | 'openai-chat'
+  | 'openai-responses'
+  | 'anthropic'
+  | 'gemini'
+  | 'cohere'
+  | 'ollama';
+
+/**
+ * Infers the concrete API protocol for any endpoint URL when protocol is `'auto'` or omitted.
+ */
+export function detectEndpointProtocol(
+  rawEndpoint: string,
+  explicitProtocol?: string | null,
+): ResolvedProtocolType {
+  const explicit = String(explicitProtocol || '').trim().toLowerCase();
+  if (
+    explicit === 'openai-chat' ||
+    explicit === 'openai-responses' ||
+    explicit === 'anthropic' ||
+    explicit === 'gemini' ||
+    explicit === 'cohere' ||
+    explicit === 'ollama'
+  ) {
+    return explicit;
+  }
+
+  const candidate = normalizeCandidateScheme(rawEndpoint);
+  if (!candidate) return 'openai-chat';
+
+  try {
+    const parsed = new URL(candidate);
+    const host = stripBrackets(parsed.hostname.toLowerCase());
+    const pathname = parsed.pathname.toLowerCase();
+
+    if (host.includes('anthropic.com') || /\/v\d+\/messages$/i.test(pathname) || pathname.endsWith('/messages')) {
+      return 'anthropic';
+    }
+    if (
+      host.includes('generativelanguage.googleapis.com') &&
+      !pathname.includes('/openai')
+    ) {
+      return 'gemini';
+    }
+    if (pathname.includes(':generatecontent') || /\/v1beta\/models(\/|$)/i.test(pathname)) {
+      return 'gemini';
+    }
+    if (host.includes('cohere.com') || host.includes('cohere.ai') || /\/v2\/chat$/i.test(pathname)) {
+      return 'cohere';
+    }
+    if (/\/responses$/i.test(pathname)) {
+      return 'openai-responses';
+    }
+    if (
+      pathname.endsWith('/api/chat') ||
+      pathname.endsWith('/api/tags') ||
+      pathname.endsWith('/api/generate') ||
+      (parsed.port === '11434' && !pathname.includes('/v1'))
+    ) {
+      return 'ollama';
+    }
+  } catch {
+    // fall through
+  }
+
+  return 'openai-chat';
+}
+
+/**
+ * Resolves the exact chat/generation endpoint URL for ANY supported protocol type.
+ */
+export function resolveProviderChatUrl(
+  rawEndpoint: string,
+  protocol: ResolvedProtocolType,
+  model?: string,
+): string {
+  const { isRelative, base } = normalizeOpenAIEndpointRoot(rawEndpoint);
+  if (isRelative) return base;
+
+  switch (protocol) {
+    case 'openai-responses': {
+      if (!base) return 'https://api.openai.com/v1/responses';
+      if (/\/responses$/i.test(base)) return base;
+      const stripped = base.replace(/\/(?:chat\/completions|chat|completions|models|messages)$/i, '');
+      if (/\/v\d+(?:beta|alpha)?(?:\/openai)?$/i.test(stripped)) {
+        return `${stripped}/responses`;
+      }
+      return `${stripped}/v1/responses`;
+    }
+    case 'anthropic': {
+      if (!base) return 'https://api.anthropic.com/v1/messages';
+      if (/\/messages$/i.test(base)) return base;
+      const stripped = base.replace(/\/(?:chat\/completions|chat|completions|models|responses)$/i, '');
+      if (/\/v\d+(?:beta|alpha)?$/i.test(stripped)) {
+        return `${stripped}/messages`;
+      }
+      return `${stripped}/v1/messages`;
+    }
+    case 'gemini': {
+      const safeModel = encodeURIComponent(
+        String(model || 'gemini-2.5-flash')
+          .trim()
+          .replace(/^models\//i, ''),
+      );
+      if (!base) {
+        return `https://generativelanguage.googleapis.com/v1beta/models/${safeModel}:generateContent`;
+      }
+      if (/:generateContent$/i.test(base)) return base;
+      const stripped = base
+        .replace(/\/models\/[^/]+(?::[a-zA-Z]+)?$/i, '')
+        .replace(/\/models$/i, '');
+      if (/\/v\d+(?:beta|alpha)?$/i.test(stripped)) {
+        return `${stripped}/models/${safeModel}:generateContent`;
+      }
+      return `${stripped}/v1beta/models/${safeModel}:generateContent`;
+    }
+    case 'cohere': {
+      if (!base) return 'https://api.cohere.com/v2/chat';
+      if (/\/v2\/chat$/i.test(base)) return base;
+      const stripped = base.replace(/\/(?:v\d+\/(?:chat|models)|chat|models)$/i, '');
+      return `${stripped}/v2/chat`;
+    }
+    case 'ollama': {
+      if (!base) return 'http://localhost:11434/api/chat';
+      if (/\/api\/chat$/i.test(base)) return base;
+      const stripped = base.replace(/\/(?:api\/(?:chat|tags|generate)|v1(?:\/(?:chat\/completions|models))?)$/i, '');
+      return `${stripped}/api/chat`;
+    }
+    case 'openai-chat':
+    default:
+      return resolveOpenAIChatCompletionsUrl(rawEndpoint);
+  }
+}
+
+/**
+ * Resolves the exact model-discovery URL for ANY supported protocol type.
+ */
+export function resolveProviderModelsUrl(
+  rawEndpoint: string,
+  protocol: ResolvedProtocolType,
+): string {
+  const { isRelative, base } = normalizeOpenAIEndpointRoot(rawEndpoint);
+  if (isRelative) return base;
+
+  switch (protocol) {
+    case 'anthropic': {
+      if (!base) return 'https://api.anthropic.com/v1/models';
+      const stripped = base.replace(/\/(?:messages|models|chat\/completions|responses)$/i, '');
+      if (/\/v\d+(?:beta|alpha)?$/i.test(stripped)) {
+        return `${stripped}/models`;
+      }
+      return `${stripped}/v1/models`;
+    }
+    case 'gemini': {
+      if (!base) return 'https://generativelanguage.googleapis.com/v1beta/models';
+      const stripped = base
+        .replace(/\/models\/[^/]+(?::[a-zA-Z]+)?$/i, '')
+        .replace(/\/models$/i, '');
+      if (/\/v\d+(?:beta|alpha)?$/i.test(stripped)) {
+        return `${stripped}/models`;
+      }
+      return `${stripped}/v1beta/models`;
+    }
+    case 'cohere': {
+      if (!base) return 'https://api.cohere.com/v1/models';
+      const stripped = base.replace(/\/(?:v\d+\/(?:chat|models)|chat|models)$/i, '');
+      return `${stripped}/v1/models`;
+    }
+    case 'ollama': {
+      if (!base) return 'http://localhost:11434/api/tags';
+      const stripped = base.replace(/\/(?:api\/(?:chat|tags|generate)|v1(?:\/(?:chat\/completions|models))?)$/i, '');
+      return `${stripped}/api/tags`;
+    }
+    case 'openai-responses':
+    case 'openai-chat':
+    default:
+      return resolveOpenAIModelsUrl(rawEndpoint);
+  }
 }
 
 export function validateOutboundUrl(
