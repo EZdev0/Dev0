@@ -25,7 +25,6 @@ import {
   AgentPlan, AgentTask, isLearningTool, isLearningEnabled,
   isProjectFilesystemOrAgentOnlyTool, isChatModeOnlyTool,
 } from '@/types';
-import { canManageUsers } from '@/utils/free-ai-pool';
 import { discoverYamlSkills } from '@/utils/skill-loader';
 import {
   buildSynapseGraph,
@@ -82,6 +81,7 @@ export default function ToolsScreen() {
     addMemo,
     deleteMemo,
     settings,
+    updateSettings,
     getToolPermission,
     setToolPermission,
     customSubAgents,
@@ -89,7 +89,6 @@ export default function ToolsScreen() {
     setShowSubAgentStudioModal,
     setShowFreePoolModal,
     setShowTutorialModal,
-    freePoolState,
     skillEnabledOverrides,
     skillTriggerOverrides,
     uploadedSkillFiles,
@@ -193,11 +192,6 @@ export default function ToolsScreen() {
     );
   }, [combinedGraphForSearch.nodes, searchQuery]);
 
-  const currentUserRole = useMemo(() => {
-    const u = freePoolState?.users?.find(usr => usr.id === freePoolState.currentUserId);
-    return u?.role || 'user';
-  }, [freePoolState]);
-  const isAdminOrOwner = canManageUsers(currentUserRole);
   const isNormalChat = !settings.agentMode || !currentProject;
 
   const handleSearch = useCallback(() => {
@@ -327,7 +321,7 @@ export default function ToolsScreen() {
       <View style={styles.tabBarWrapper}>
         <ScrollView
           horizontal
-          showsHorizontalScrollIndicator={false}
+          showsHorizontalScrollIndicator={Platform.OS === 'web'}
           style={styles.tabBar}
           contentContainerStyle={styles.tabBarContent}
         >
@@ -491,29 +485,57 @@ export default function ToolsScreen() {
                   Tool Registry ({isNormalChat ? 'Normal Chat Mode' : 'Agent Mode'})
                 </Text>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-                  {isAdminOrOwner ? (
-                    <TouchableOpacity
+                  <TouchableOpacity
+                    style={[
+                      styles.openDashboardHeaderBtn,
+                      !isNormalChat && {
+                        backgroundColor: IDE.accent + '20',
+                        borderColor: IDE.accent,
+                      },
+                    ]}
+                    onPress={() => {
+                      if (isNormalChat) {
+                        if (!currentProject && projects.length > 0) {
+                          selectProject(projects[0].id);
+                        }
+                        updateSettings({ agentMode: true });
+                      } else {
+                        updateSettings({ agentMode: false });
+                      }
+                    }}
+                    activeOpacity={0.7}
+                  >
+                    <Zap size={13} color={!isNormalChat ? IDE.accent : IDE.primary} />
+                    <Text
                       style={[
-                        styles.openDashboardHeaderBtn,
-                        showHiddenModeTools && {
-                          backgroundColor: IDE.warning + '20',
-                          borderColor: IDE.warning,
-                        },
+                        styles.openDashboardHeaderText,
+                        { color: !isNormalChat ? IDE.accent : IDE.primary },
                       ]}
-                      onPress={() => setShowHiddenModeTools(v => !v)}
-                      activeOpacity={0.7}
                     >
-                      <Eye size={13} color={showHiddenModeTools ? IDE.warning : IDE.muted} />
-                      <Text
-                        style={[
-                          styles.openDashboardHeaderText,
-                          { color: showHiddenModeTools ? IDE.warning : IDE.muted },
-                        ]}
-                      >
-                        {showHiddenModeTools ? 'Hide Disabled Tools' : 'Owner: Show Disabled'}
-                      </Text>
-                    </TouchableOpacity>
-                  ) : null}
+                      {isNormalChat ? 'Switch to Agent Mode' : 'Agent Mode Active'}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[
+                      styles.openDashboardHeaderBtn,
+                      showHiddenModeTools && {
+                        backgroundColor: IDE.warning + '20',
+                        borderColor: IDE.warning,
+                      },
+                    ]}
+                    onPress={() => setShowHiddenModeTools(v => !v)}
+                    activeOpacity={0.7}
+                  >
+                    <Eye size={13} color={showHiddenModeTools ? IDE.warning : IDE.muted} />
+                    <Text
+                      style={[
+                        styles.openDashboardHeaderText,
+                        { color: showHiddenModeTools ? IDE.warning : IDE.muted },
+                      ]}
+                    >
+                      {showHiddenModeTools ? 'Hide Inactive Tools' : 'Show All Tools'}
+                    </Text>
+                  </TouchableOpacity>
                   <View style={styles.toolsCountBadge}>
                     <Text style={styles.toolsCountText}>{activeToolCount} active</Text>
                   </View>
@@ -521,10 +543,27 @@ export default function ToolsScreen() {
               </View>
               <Text style={styles.toolsSubtitle}>
                 {isNormalChat
-                  ? 'Normal Chat Mode active: Project filesystem & Sub-Agent tools are automatically disabled and hidden. Only ZIP bundle, Draft Plan, Memory Graph & Cross-Chat tools are active.'
-                  : 'Agent Mode active: ZIP bundle & Chat-only tools (zip_create, zip_read, draft_agent_plan) are automatically disabled and hidden so Dev0 writes directly to your project files.'}
+                  ? settings.agentMode && !currentProject
+                    ? 'Agent Mode is enabled, but no project is open yet — open or create a project in Projects to activate Filesystem, Git & Sub-Agent tools.'
+                    : 'Normal Chat Mode active: Filesystem, Git & Sub-Agent tools are paused until you switch to Agent Mode (with an open project). Toggle "Show All Tools" to inspect or configure them.'
+                  : 'Agent Mode active: Filesystem, Git, Synapse Graph & Sub-Agent tools are active. Chat-only ZIP tools (zip_create, zip_read, draft_agent_plan) are paused so Dev0 edits project files directly.'}
                 {settings.yoloMode ? ' YOLO mode overrides all permissions.' : ''}
               </Text>
+              {settings.agentMode && !currentProject ? (
+                <TouchableOpacity
+                  style={[
+                    styles.openDashboardHeaderBtn,
+                    { alignSelf: 'flex-start', marginBottom: 12, borderColor: IDE.accent, backgroundColor: IDE.accent + '18' },
+                  ]}
+                  onPress={() => router.push('/(tabs)/(home)' as any)}
+                  activeOpacity={0.75}
+                >
+                  <Folder size={13} color={IDE.accent} />
+                  <Text style={[styles.openDashboardHeaderText, { color: IDE.accent }]}>
+                    Open / Create Project to Activate Git & Filesystem Tools
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
 
               {TOOL_CATEGORIES.map(cat => {
                 const catTools = groupedTools[cat.id];
@@ -558,11 +597,19 @@ export default function ToolsScreen() {
                           const isYoloOverride = settings.yoloMode && rawPerm !== 'always' && rawPerm !== undefined;
                           const PermIcon = settings.yoloMode ? Zap : getPermissionIcon(perm);
                           const permColor = settings.yoloMode ? IDE.warning : getPermissionColor(perm);
+                          const modeLockedLabel =
+                            isNormalChat && isProjectFilesystemOrAgentOnlyTool(tool.name)
+                              ? 'AGENT MODE'
+                              : !isNormalChat && isChatModeOnlyTool(tool.name)
+                                ? 'CHAT MODE'
+                                : perm === 'removed' || perm === 'blocked'
+                                  ? perm.toUpperCase()
+                                  : null;
 
                           return (
                             <TouchableOpacity
                               key={tool.name}
-                              style={styles.toolCard}
+                              style={[styles.toolCard, modeLockedLabel && { opacity: 0.68 }]}
                               onPress={() => setSelectedTool(tool)}
                               activeOpacity={0.7}
                             >
@@ -572,6 +619,13 @@ export default function ToolsScreen() {
                               <View style={styles.toolCardContent}>
                                 <View style={styles.toolNameRow}>
                                   <Text style={styles.toolCardName}>{tool.displayName}</Text>
+                                  {modeLockedLabel ? (
+                                    <View style={[styles.betaPill, { backgroundColor: IDE.warning + '20' }]}>
+                                      <Text style={[styles.betaPillText, { color: IDE.warning }]}>
+                                        {modeLockedLabel}
+                                      </Text>
+                                    </View>
+                                  ) : null}
                                   {tool.isBeta ? (
                                     <View style={styles.betaPill}>
                                       <Text style={styles.betaPillText}>BETA</Text>

@@ -461,4 +461,66 @@ for (const wDir of watcherDirs) {
   }
 }
 
+// Patch expo-server HTTP/Express adapters to avoid unhandled "Error: Premature close" when a client disconnects early
+const expoServerAdapters = [
+  path.join(__dirname, '..', 'node_modules', 'expo-server', 'build', 'cjs', 'vendor', 'http.js'),
+  path.join(__dirname, '..', 'node_modules', 'expo-server', 'build', 'mjs', 'vendor', 'http.js'),
+  path.join(__dirname, '..', 'node_modules', 'expo-server', 'build', 'cjs', 'vendor', 'express.js'),
+  path.join(__dirname, '..', 'node_modules', 'expo-server', 'build', 'mjs', 'vendor', 'express.js'),
+];
+for (const adapterPath of expoServerAdapters) {
+  if (!fs.existsSync(adapterPath)) continue;
+  let content = fs.readFileSync(adapterPath, 'utf8');
+  if (content.includes('PREMATURE_CLOSE_GUARD_PATCHED')) continue;
 
+  const isCjs = adapterPath.includes(`${path.sep}cjs${path.sep}`);
+  const pipelineLine = isCjs
+    ? 'await (0, promises_1.pipeline)(node_stream_1.Readable.fromWeb(expoRes.body), res);'
+    : 'await pipeline(Readable.fromWeb(expoRes.body), res);';
+
+  let updated = content.replace(
+    /((?:export\s+)?async function respond\(res, expoRes\) \{)/,
+    `$1\n    /* PREMATURE_CLOSE_GUARD_PATCHED */\n    if (res.writableEnded || res.destroyed || res.closed) {\n        try { if (expoRes.body && typeof expoRes.body.cancel === 'function') await expoRes.body.cancel(); } catch {}\n        return;\n    }`
+  );
+
+  if (updated.includes(pipelineLine)) {
+    updated = updated.replace(
+      pipelineLine,
+      `try {\n            ${pipelineLine}\n        } catch (err) {\n            if (err && (err.code === 'ERR_STREAM_PREMATURE_CLOSE' || err.code === 'ECONNRESET' || err.code === 'EPIPE' || res.destroyed || res.closed)) {\n                return;\n            }\n            throw err;\n        }`
+    );
+  }
+
+  if (updated !== content) {
+    fs.writeFileSync(adapterPath, updated, 'utf8');
+  }
+}
+
+// Patch @expo/cli MetroBundlerDevServer so dev-mode GET / returns the SPA HTML shell immediately (<50ms)
+// instead of blocking 20-30s on cold Node SSR compilation (which causes pre-warm timeouts while keeping /api/* routes intact)
+const metroDevServerPath = path.join(
+  __dirname,
+  '..',
+  'node_modules',
+  '@expo',
+  'cli',
+  'build',
+  'src',
+  'start',
+  'server',
+  'metro',
+  'MetroBundlerDevServer.js',
+);
+if (fs.existsSync(metroDevServerPath)) {
+  const content = fs.readFileSync(metroDevServerPath, 'utf8');
+  if (!content.includes('FAST_DEV_HTML_PATCHED')) {
+    const targetSnippet = `getStaticPageAsync: async (pathname)=>{
+                            // TODO: Add server rendering when RSC is enabled.
+                            if (isReactServerComponentsEnabled) {`;
+    const replacementSnippet = `getStaticPageAsync: async (pathname)=>{
+                            // TODO: Add server rendering when RSC is enabled.
+                            if (isReactServerComponentsEnabled || process.env.EXPO_FAST_DEV_HTML !== '0') { /* FAST_DEV_HTML_PATCHED */`;
+    if (content.includes(targetSnippet)) {
+      fs.writeFileSync(metroDevServerPath, content.replace(targetSnippet, replacementSnippet), 'utf8');
+    }
+  }
+}

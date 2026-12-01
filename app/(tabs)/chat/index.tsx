@@ -274,7 +274,7 @@ export default function ChatScreen() {
       case 'groq': return !!settings.groqKey;
       case 'openrouter': return !!settings.openrouterKey;
       case 'nvidia': return !!settings.nvidiaKey;
-      case 'custom': return !!settings.customKey;
+      case 'custom': return Boolean(settings.customEndpoint?.trim());
       default: return false;
     }
   }, [settings]);
@@ -460,7 +460,7 @@ export default function ChatScreen() {
           No active Sub-Agent nodes running yet. Launch a Sub-Agent below or let Dev0 delegate tasks in Agent Mode.
         </Text>
       ) : (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={Platform.OS === 'web'} contentContainerStyle={{ gap: 8 }}>
           {subAgentWorkflow.nodes.map((node) => {
             const isRunning = node.status === 'running';
             const isSleeping = node.status === 'sleeping';
@@ -928,7 +928,7 @@ export default function ChatScreen() {
 
       {attachedFiles.length > 0 && (
         <View style={styles.attachments}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={Platform.OS === 'web'}>
             {attachedFiles.map(path => (
               <View key={path} style={styles.attachChip}>
                 <FileText size={12} color={IDE.primary} />
@@ -1125,7 +1125,7 @@ export default function ChatScreen() {
             </Text>
           </TouchableOpacity>
 
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, alignItems: 'center' }}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={Platform.OS === 'web'} contentContainerStyle={{ gap: 6, alignItems: 'center' }}>
             {(customSubAgents || []).map(tpl => {
               const slug = tpl.role.toLowerCase().replace(/[^a-z0-9]+/g, '_');
               const isRunningNode = subAgentWorkflow.nodes.some(n => n.slug === slug && n.status === 'running');

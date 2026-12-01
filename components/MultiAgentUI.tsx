@@ -8,7 +8,7 @@
  */
 
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Modal, TextInput } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Modal, TextInput, Platform } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { IDE } from '@/constants/colors';
 import { SubAgent, SubAgentType } from '@/utils/multi-agent-system';
@@ -185,7 +185,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
             </TouchableOpacity>
           </View>
         ) : (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.agentsScroll}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={Platform.OS === 'web'} style={styles.agentsScroll}>
             {subAgents.map(agent => (
               <SubAgentCard
                 key={agent.id}
@@ -480,7 +480,7 @@ interface ToolPermissionDialogProps {
 }
 
 export const ToolPermissionDialog: React.FC<ToolPermissionDialogProps> = ({
-  toolName,
+  toolName: _toolName,
   toolDisplayName,
   arguments: args,
   agentName,

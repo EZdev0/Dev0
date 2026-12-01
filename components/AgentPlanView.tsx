@@ -80,7 +80,7 @@ if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental
   UIManager.setLayoutAnimationEnabledExperimental(true);
 }
 
-const AgentPlanView = React.memo(({ plan, isExecuting, onExecute, onStop, onDismiss, onUpdateTask, onRemoveTask, onAddTask, onRetryTask, onReorderTasks, clarificationQuestions, onAnswerQuestions, onSkipQuestions }: Props) => {
+const AgentPlanView = React.memo(({ plan, isExecuting: _isExecuting, onExecute, onStop, onDismiss, onUpdateTask, onRemoveTask, onAddTask, onRetryTask, onReorderTasks, clarificationQuestions, onAnswerQuestions, onSkipQuestions }: Props) => {
   const { settings } = useApp();
   const learningActive = isLearningEnabled(settings);
   const [showAddTask, setShowAddTask] = useState<boolean>(false);

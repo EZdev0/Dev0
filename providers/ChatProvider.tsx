@@ -1126,7 +1126,7 @@ export const [ChatProvider, useChat] = createContextHook(() => {
               const t0 = Date.now();
               const subResp = await callAI(
                 resolvedAuth.provider,
-                resolvedAuth.apiKey || 'rork_builtin',
+                resolvedAuth.apiKey || (resolvedAuth.provider === 'rork' ? 'rork_builtin' : ''),
                 resolvedAuth.model,
                 compressAndSanitizeMessagesForAPI(subMsgs, { maxToolLength: 4000 }),
                 subTools,
@@ -1654,7 +1654,8 @@ export const [ChatProvider, useChat] = createContextHook(() => {
 
           const turnAuth = resolveEffectiveProviderAndKey();
           const turnProvider = turnAuth.provider || effectiveProvider;
-          const turnApiKey = turnAuth.apiKey || apiKey || 'rork_builtin';
+          const turnApiKey =
+            turnAuth.apiKey || apiKey || (turnProvider === 'rork' ? 'rork_builtin' : '');
           const turnModel = resolveDefaultModel(turnProvider, turnAuth.model || safeModel);
 
           const tStart = Date.now();
@@ -2003,7 +2004,11 @@ export const [ChatProvider, useChat] = createContextHook(() => {
     try {
       const resolvedAuth = resolveEffectiveProviderAndKey();
       const apiKey = resolvedAuth.apiKey || getApiKey();
-      if (apiKey || resolvedAuth.provider === 'rork') {
+      const canCallCompress =
+        Boolean(apiKey) ||
+        resolvedAuth.provider === 'rork' ||
+        (resolvedAuth.provider === 'custom' && Boolean(settings.customEndpoint?.trim()));
+      if (canCallCompress) {
         const compressPrompt =
           'Summarize the following conversation in max. 500 words. ' +
           'Keep: All important decisions, created/changed files, open tasks, user preferences. ' +
@@ -2023,7 +2028,7 @@ export const [ChatProvider, useChat] = createContextHook(() => {
         const fallbackSettings = settings.autoFallback ? getFallbackSettings() : undefined;
         const response = await callAI(
           resolvedAuth.provider as AIProviderType,
-          apiKey || 'rork_builtin',
+          apiKey || (resolvedAuth.provider === 'rork' ? 'rork_builtin' : ''),
           resolvedAuth.model || settings.selectedModel,
           compressMsg,
           [],

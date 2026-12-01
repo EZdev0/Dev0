@@ -15,6 +15,11 @@ import { IDE } from '@/constants/colors';
 import { useApp } from '@/providers/AppProvider';
 import SponsorBanner from '@/components/SponsorBanner';
 import { AI_PROVIDERS, PERSONAS } from '@/types';
+import {
+  isLocalEndpointUrl,
+  resolveOpenAIChatCompletionsUrl,
+  resolveOpenAIModelsUrl,
+} from '@/utils/url-safety';
 
 interface ProviderMeta {
   desc: string;
@@ -103,6 +108,12 @@ export default function SettingsScreen() {
 
   const [showKeys, setShowKeys] = useState<Record<string, boolean>>({});
   const [customModels, setCustomModels] = useState<{ id: string; name: string }[]>([]);
+  const [customModelsEndpoint, setCustomModelsEndpoint] = useState<string>('');
+  const [modelsFetchStatus, setModelsFetchStatus] = useState<{
+    ok: boolean;
+    count?: number;
+    message: string;
+  } | null>(null);
   const [openRouterModels, setOpenRouterModels] = useState<{ id: string; name: string }[]>([]);
   const [isLoadingModels, setIsLoadingModels] = useState(false);
   const [showProviderPicker, setShowProviderPicker] = useState<boolean>(false);
@@ -146,15 +157,47 @@ export default function SettingsScreen() {
     [],
   );
 
+  const builtInLocalPlaceholderIds = useMemo(
+    () =>
+      new Set(
+        (AI_PROVIDERS.find(p => p.id === 'custom')?.models || []).map(m => m.id),
+      ),
+    [],
+  );
+
+  const isRemoteCustomEndpoint = useMemo(() => {
+    const ep = (settings.customEndpoint || '').trim();
+    return Boolean(ep) && !isLocalEndpointUrl(ep);
+  }, [settings.customEndpoint]);
+
   const currentProvider = useMemo(() => {
     const base = AI_PROVIDERS.find(p => p.id === settings.selectedProvider) ?? AI_PROVIDERS[0];
-    if (settings.selectedProvider === 'custom' && customModels.length > 0) {
-      const mergedMap = new Map<string, { id: string; name: string }>();
-      for (const m of customModels) mergedMap.set(m.id, m);
-      for (const m of base.models) {
-        if (!mergedMap.has(m.id)) mergedMap.set(m.id, m);
+    if (settings.selectedProvider === 'custom') {
+      const currentEp = (settings.customEndpoint || '').trim();
+      const hasFreshModels = customModels.length > 0 && customModelsEndpoint === currentEp;
+
+      if (hasFreshModels) {
+        if (isRemoteCustomEndpoint) {
+          // Remote API: show ONLY the endpoint's real models (never pollute with local Ollama/LM Studio presets)
+          return { ...base, models: customModels };
+        }
+        const mergedMap = new Map<string, { id: string; name: string }>();
+        for (const m of customModels) mergedMap.set(m.id, m);
+        for (const m of base.models) {
+          if (!mergedMap.has(m.id)) mergedMap.set(m.id, m);
+        }
+        return { ...base, models: Array.from(mergedMap.values()) };
       }
-      return { ...base, models: Array.from(mergedMap.values()) };
+
+      if (isRemoteCustomEndpoint) {
+        // Remote endpoint has not returned models yet: hide hardcoded local Ollama/LM Studio models
+        const manualId = (settings.selectedModel || '').trim();
+        const manualList =
+          manualId && !builtInLocalPlaceholderIds.has(manualId)
+            ? [{ id: manualId, name: manualId }]
+            : [];
+        return { ...base, models: manualList };
+      }
     }
     if (settings.selectedProvider === 'openrouter' && openRouterModels.length > 0) {
       const mergedMap = new Map<string, { id: string; name: string }>();
@@ -165,7 +208,16 @@ export default function SettingsScreen() {
       return { ...base, models: Array.from(mergedMap.values()) };
     }
     return base;
-  }, [settings.selectedProvider, customModels, openRouterModels]);
+  }, [
+    settings.selectedProvider,
+    settings.customEndpoint,
+    settings.selectedModel,
+    customModels,
+    customModelsEndpoint,
+    isRemoteCustomEndpoint,
+    builtInLocalPlaceholderIds,
+    openRouterModels,
+  ]);
   const currentModel = useMemo(
     () =>
       currentProvider?.models?.find(m => m.id === settings.selectedModel) ??
@@ -184,56 +236,150 @@ export default function SettingsScreen() {
 
   const refreshCustomEndpointModels = useCallback(async (endpointOverride?: string) => {
     const ep = (endpointOverride ?? settings.customEndpoint ?? '').trim();
-    if (!ep) return;
+    if (!ep) {
+      setCustomModels([]);
+      setCustomModelsEndpoint('');
+      setModelsFetchStatus(null);
+      return;
+    }
+
     setIsLoadingModels(true);
-    try {
-      const proxyRes = await fetch('/api/models', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          endpoint: ep,
-          apiKey: settings.customKey || '',
-        }),
-      });
-      const data = await proxyRes.json();
-      if (Array.isArray(data?.data) && data.data.length > 0) {
-        setCustomModels(
-          data.data.map((m: any) => ({
-            id: String(m.id || m.name || 'local-model'),
-            name: String(m.name || m.id || 'local-model'),
-          })),
-        );
+    setModelsFetchStatus(null);
+
+    const normalizeRawModels = (rawList: any[]): { id: string; name: string }[] => {
+      const seen = new Set<string>();
+      const out: { id: string; name: string }[] = [];
+      for (const item of rawList) {
+        const id = String(typeof item === 'string' ? item : (item?.id || item?.model || item?.name || '')).trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        const name = String(typeof item === 'string' ? item : (item?.name || item?.id || id)).trim();
+        out.push({ id, name });
       }
-    } catch {
-      // fallback to built-in local/LM Studio/Ollama catalog
+      return out.sort((a, b) => a.id.localeCompare(b.id));
+    };
+
+    try {
+      let rawList: any[] = [];
+      let errorMsg = '';
+      const isLocal = isLocalEndpointUrl(ep);
+
+      // For local Ollama / LM Studio / vLLM, try direct browser fetch first (works even when hosted on Netlify)
+      if (isLocal) {
+        try {
+          const directUrl = resolveOpenAIModelsUrl(ep);
+          const directHeaders: Record<string, string> = { Accept: 'application/json' };
+          if (settings.customKey?.trim()) {
+            directHeaders.Authorization = `Bearer ${settings.customKey.trim()}`;
+          }
+          const directRes = await fetch(directUrl, { method: 'GET', headers: directHeaders });
+          if (directRes.ok) {
+            const directJson = await directRes.json().catch(() => null);
+            rawList = Array.isArray(directJson)
+              ? directJson
+              : Array.isArray(directJson?.data)
+                ? directJson.data
+                : Array.isArray(directJson?.models)
+                  ? directJson.models
+                  : [];
+          } else {
+            errorMsg = `Local server returned HTTP ${directRes.status}`;
+          }
+        } catch {
+          // Fall through to /api/models for local dev server setups
+        }
+      }
+
+      if (rawList.length === 0) {
+        const proxyRes = await fetch('/api/models', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            endpoint: ep,
+            apiKey: settings.customKey || '',
+          }),
+        });
+        const data = await proxyRes.json().catch(() => ({ data: [] }));
+        if (Array.isArray(data?.data) && data.data.length > 0) {
+          rawList = data.data;
+        } else if (data?.error) {
+          errorMsg = String(data.error);
+        } else if (data?.warning) {
+          errorMsg = String(data.warning);
+        }
+      }
+
+      const normalized = normalizeRawModels(rawList);
+      setCustomModelsEndpoint(ep);
+      setCustomModels(normalized);
+
+      if (normalized.length > 0) {
+        setModelsFetchStatus({
+          ok: true,
+          count: normalized.length,
+          message: `Loaded ${normalized.length} model${normalized.length === 1 ? '' : 's'} from endpoint`,
+        });
+        const currentSelected = (settings.selectedModel || '').trim();
+        const shouldAutoSelect =
+          !currentSelected ||
+          (!isLocal && builtInLocalPlaceholderIds.has(currentSelected));
+        if (shouldAutoSelect) {
+          updateSettings({ selectedModel: normalized[0].id });
+        }
+      } else {
+        setModelsFetchStatus({
+          ok: false,
+          message:
+            errorMsg ||
+            'No models returned by /models. Check your API key/endpoint or type the Model ID manually below.',
+        });
+      }
+    } catch (e: any) {
+      setCustomModels([]);
+      setCustomModelsEndpoint(ep);
+      setModelsFetchStatus({
+        ok: false,
+        message: e?.message || 'Could not fetch models from endpoint.',
+      });
     } finally {
       setIsLoadingModels(false);
     }
-  }, [settings.customEndpoint, settings.customKey]);
+  }, [settings.customEndpoint, settings.customKey, settings.selectedModel, builtInLocalPlaceholderIds, updateSettings]);
 
   useEffect(() => {
     let active = true;
-    const fetchModels = async () => {
-      if (settings.selectedProvider === 'openrouter') {
-        if (openRouterModels.length > 0) return;
-        setIsLoadingModels(true);
-        try {
-          const res = await fetch('https://openrouter.ai/api/v1/models');
-          const data = await res.json();
-          if (active && data?.data) {
-            setOpenRouterModels(data.data.map((m: any) => ({ id: m.id, name: m.name || m.id })));
-          }
-        } catch (e) {
-          console.log('[Settings] Error fetching OpenRouter models:', e);
-        } finally {
-          if (active) setIsLoadingModels(false);
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const fetchOpenRouter = async () => {
+      if (openRouterModels.length > 0) return;
+      setIsLoadingModels(true);
+      try {
+        const res = await fetch('https://openrouter.ai/api/v1/models');
+        const data = await res.json();
+        if (active && data?.data) {
+          setOpenRouterModels(data.data.map((m: any) => ({ id: m.id, name: m.name || m.id })));
         }
-      } else if (settings.selectedProvider === 'custom' && settings.customEndpoint) {
-        await refreshCustomEndpointModels(settings.customEndpoint);
+      } catch (e) {
+        console.log('[Settings] Error fetching OpenRouter models:', e);
+      } finally {
+        if (active) setIsLoadingModels(false);
       }
     };
-    fetchModels();
-    return () => { active = false; };
+
+    if (settings.selectedProvider === 'openrouter') {
+      fetchOpenRouter();
+    } else if (settings.selectedProvider === 'custom' && settings.customEndpoint?.trim()) {
+      debounceTimer = setTimeout(() => {
+        if (active) {
+          refreshCustomEndpointModels(settings.customEndpoint);
+        }
+      }, 600);
+    }
+
+    return () => {
+      active = false;
+      if (debounceTimer) clearTimeout(debounceTimer);
+    };
   }, [settings.selectedProvider, settings.customEndpoint, settings.customKey, openRouterModels.length, refreshCustomEndpointModels]);
 
   const toggleKeyVisibility = useCallback((key: string) => {
@@ -280,7 +426,7 @@ export default function SettingsScreen() {
     if (settings.anthropicKey) count++;
     if (settings.openrouterKey) count++;
     if (settings.nvidiaKey) count++;
-    if (settings.customKey && settings.customEndpoint) count++;
+    if (settings.customEndpoint?.trim()) count++;
     return count;
   }, [settings]);
 
@@ -561,12 +707,14 @@ export default function SettingsScreen() {
                       style={[styles.inputField, { flex: 1 }]}
                       value={settings.customEndpoint}
                       onChangeText={(v) => updateSettings({ customEndpoint: v })}
-                      placeholder="http://localhost:1234/v1"
+                      placeholder="https://api.example.com/v1 or http://localhost:1234/v1"
                       placeholderTextColor={IDE.muted}
                       autoCapitalize="none"
+                      autoCorrect={false}
                     />
                     <TouchableOpacity
                       onPress={() => refreshCustomEndpointModels(settings.customEndpoint)}
+                      disabled={isLoadingModels}
                       style={{
                         flexDirection: 'row',
                         alignItems: 'center',
@@ -577,23 +725,77 @@ export default function SettingsScreen() {
                         backgroundColor: IDE.primary + '20',
                         borderWidth: 1,
                         borderColor: IDE.primary,
+                        opacity: isLoadingModels ? 0.6 : 1,
                       }}
                     >
                       <RefreshCw size={12} color={IDE.primary} />
                       <Text style={{ fontSize: 11, fontWeight: '700', color: IDE.primary }}>
-                        Fetch Models
+                        {isLoadingModels ? 'Loading...' : 'Fetch Models'}
                       </Text>
                     </TouchableOpacity>
                   </View>
 
-                  <Text style={styles.fieldLabel}>Extra Local Model / LM Studio Model ID</Text>
+                  {Boolean(settings.customEndpoint?.trim()) && (
+                    <View
+                      style={{
+                        backgroundColor: IDE.bg,
+                        borderWidth: 1,
+                        borderColor: IDE.border,
+                        borderRadius: 8,
+                        paddingHorizontal: 10,
+                        paddingVertical: 8,
+                        marginBottom: 8,
+                        gap: 3,
+                      }}
+                    >
+                      <Text style={{ fontSize: 10, color: IDE.muted, fontFamily: 'monospace' }} numberOfLines={1}>
+                        Chat: POST {resolveOpenAIChatCompletionsUrl(settings.customEndpoint)}
+                      </Text>
+                      <Text style={{ fontSize: 10, color: IDE.muted, fontFamily: 'monospace' }} numberOfLines={1}>
+                        Models: GET {resolveOpenAIModelsUrl(settings.customEndpoint)}
+                      </Text>
+                      <Text style={{ fontSize: 10, color: IDE.accent }}>
+                        {isLocalEndpointUrl(settings.customEndpoint)
+                          ? 'Mode: Direct browser fetch (Local LLM)'
+                          : 'Mode: CORS-safe server proxy (External API)'}
+                      </Text>
+                    </View>
+                  )}
+
+                  {modelsFetchStatus && (
+                    <View
+                      style={{
+                        backgroundColor: modelsFetchStatus.ok ? IDE.accent + '18' : IDE.warning + '18',
+                        borderWidth: 1,
+                        borderColor: modelsFetchStatus.ok ? IDE.accent + '50' : IDE.warning + '60',
+                        borderRadius: 8,
+                        paddingHorizontal: 10,
+                        paddingVertical: 7,
+                        marginBottom: 8,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          fontWeight: '600',
+                          color: modelsFetchStatus.ok ? IDE.accent : IDE.warning,
+                        }}
+                      >
+                        {modelsFetchStatus.ok ? '✓ ' : '⚠ '}
+                        {modelsFetchStatus.message}
+                      </Text>
+                    </View>
+                  )}
+
+                  <Text style={styles.fieldLabel}>Model ID (Fetched or Custom)</Text>
                   <TextInput
                     style={styles.inputField}
                     value={settings.selectedModel}
                     onChangeText={(v) => updateSettings({ selectedModel: v })}
-                    placeholder="e.g., local-model, lmstudio-community/qwen2.5-coder-7b-instruct, ollama/llama3.3"
+                    placeholder="e.g., gpt-4o, claude-3.7-sonnet, qwen2.5-coder:14b"
                     placeholderTextColor={IDE.muted}
                     autoCapitalize="none"
+                    autoCorrect={false}
                   />
                 </View>
               )}
@@ -740,10 +942,29 @@ export default function SettingsScreen() {
                 </View>
 
                 {filteredProviderModels.length === 0 ? (
-                  <View style={{ padding: 14, alignItems: 'center' }}>
-                    <Text style={{ fontSize: 12, color: '#FACC15', fontWeight: '700' }}>
-                      No models matched &quot;{modelSearchQuery}&quot;.
+                  <View style={{ padding: 14, alignItems: 'center', gap: 8 }}>
+                    <Text style={{ fontSize: 12, color: '#FACC15', fontWeight: '700', textAlign: 'center' }}>
+                      {modelSearchQuery.trim()
+                        ? `No models matched "${modelSearchQuery}".`
+                        : 'No remote models loaded yet for this endpoint.'}
                     </Text>
+                    {!modelSearchQuery.trim() && settings.selectedProvider === 'custom' && Boolean(settings.customEndpoint?.trim()) && (
+                      <TouchableOpacity
+                        onPress={() => refreshCustomEndpointModels(settings.customEndpoint)}
+                        style={{
+                          paddingHorizontal: 12,
+                          paddingVertical: 7,
+                          borderRadius: 8,
+                          backgroundColor: IDE.primary + '20',
+                          borderWidth: 1,
+                          borderColor: IDE.primary,
+                        }}
+                      >
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: IDE.primary }}>
+                          Fetch Models from Endpoint
+                        </Text>
+                      </TouchableOpacity>
+                    )}
                   </View>
                 ) : (
                   filteredProviderModels.map(m => {

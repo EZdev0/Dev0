@@ -559,6 +559,75 @@ export function canModerateGovernanceUser(params: {
   return true;
 }
 
+export type OwnerSecurityEventType =
+  | 'admin_promoted'
+  | 'admin_demoted'
+  | 'unauthorized_role_attempt'
+  | 'owner_impersonation_blocked';
+
+/**
+ * Creates a structured Owner-only security notification for governance role changes
+ * and blocked unauthorized privilege escalation or owner impersonation attempts.
+ */
+export function createOwnerSecurityNotification(params: {
+  event: OwnerSecurityEventType;
+  actorLabel: string;
+  targetUserId: string;
+  targetLabel: string;
+  targetMaskedEmail?: string;
+  ownerUserId?: string;
+  detail?: string;
+  timestamp?: number;
+}): PoolNotification {
+  const ts = params.timestamp ?? Date.now();
+  const id = `sec_${ts.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const emailPart = params.targetMaskedEmail ? ` (${params.targetMaskedEmail})` : '';
+
+  switch (params.event) {
+    case 'admin_promoted':
+      return {
+        id,
+        level: 'warning',
+        title: `Owner Verification: Admin Role Granted`,
+        message: `${params.actorLabel} granted ADMIN privileges to ${params.targetLabel} [ID: ${params.targetUserId}]${emailPart}.${params.detail ? ` ${params.detail}` : ''}`,
+        ownerUserId: params.ownerUserId,
+        timestamp: ts,
+        read: false,
+      };
+    case 'admin_demoted':
+      return {
+        id,
+        level: 'info',
+        title: `Owner Verification: Admin Role Revoked`,
+        message: `${params.actorLabel} revoked ADMIN privileges from ${params.targetLabel} [ID: ${params.targetUserId}]${emailPart}.${params.detail ? ` ${params.detail}` : ''}`,
+        ownerUserId: params.ownerUserId,
+        timestamp: ts,
+        read: false,
+      };
+    case 'owner_impersonation_blocked':
+      return {
+        id,
+        level: 'critical',
+        title: `Security Alert: Owner Impersonation Blocked`,
+        message: `Blocked unverified Owner status claim for ${params.targetLabel} [ID: ${params.targetUserId}]${emailPart}. Role was forced back to Member.${params.detail ? ` ${params.detail}` : ''}`,
+        ownerUserId: params.ownerUserId,
+        timestamp: ts,
+        read: false,
+      };
+    case 'unauthorized_role_attempt':
+    default:
+      return {
+        id,
+        level: 'critical',
+        title: `Security Alert: Unauthorized Role Change Blocked`,
+        message: `${params.actorLabel} attempted an unauthorized role change targeting ${params.targetLabel} [ID: ${params.targetUserId}]${emailPart}.${params.detail ? ` ${params.detail}` : ''}`,
+        ownerUserId: params.ownerUserId,
+        timestamp: ts,
+        read: false,
+      };
+  }
+}
+
 /**
  * Creates the canonical non-privileged local Guest user record.
  */

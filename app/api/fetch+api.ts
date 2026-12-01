@@ -1,5 +1,5 @@
 import { ExpoRequest } from 'expo-router/server';
-import { validateOutboundUrl } from '@/utils/url-safety';
+import { safeServerFetch, validateOutboundUrl } from '@/utils/url-safety';
 
 export async function GET(request: ExpoRequest) {
   try {
@@ -22,13 +22,17 @@ export async function GET(request: ExpoRequest) {
 
     // Stage 1: Jina AI Reader (returns clean Markdown/text)
     try {
-      const jinaResp = await fetch(`https://r.jina.ai/${cleanUrl}`, {
-        headers: {
-          Accept: 'text/plain',
-          'X-Return-Format': 'markdown',
+      const jinaResp = await safeServerFetch(
+        `https://r.jina.ai/${cleanUrl}`,
+        {
+          headers: {
+            Accept: 'text/plain',
+            'X-Return-Format': 'markdown',
+          },
+          signal: AbortSignal.timeout(7000),
         },
-        signal: AbortSignal.timeout(7000),
-      });
+        { allowLocalLlmPorts: false, maxRedirects: 2 },
+      );
       if (jinaResp.ok) {
         const jinaText = (await jinaResp.text()).trim();
         if (jinaText.length > 40) {
@@ -45,15 +49,19 @@ export async function GET(request: ExpoRequest) {
       console.error('[fetch+api] Jina Reader fallback error:', e);
     }
 
-    // Stage 2: Direct server-side fetch (no browser CORS restrictions)
+    // Stage 2: Direct server-side fetch with hop-by-hop redirect validation
     try {
-      const resp = await fetch(cleanUrl, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-          Accept: 'text/html,text/plain,application/json,*/*',
+      const resp = await safeServerFetch(
+        cleanUrl,
+        {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            Accept: 'text/html,text/plain,application/json,*/*',
+          },
+          signal: AbortSignal.timeout(8000),
         },
-        signal: AbortSignal.timeout(8000),
-      });
+        { allowLocalLlmPorts: false, maxRedirects: 3 },
+      );
 
       if (resp.ok) {
         const text = await resp.text();
@@ -79,10 +87,14 @@ export async function GET(request: ExpoRequest) {
 
     for (const proxyUrl of proxyUrls) {
       try {
-        const proxyResp = await fetch(proxyUrl, {
-          headers: { Accept: 'text/html,text/plain,*/*' },
-          signal: AbortSignal.timeout(7000),
-        });
+        const proxyResp = await safeServerFetch(
+          proxyUrl,
+          {
+            headers: { Accept: 'text/html,text/plain,*/*' },
+            signal: AbortSignal.timeout(7000),
+          },
+          { allowLocalLlmPorts: false, maxRedirects: 2 },
+        );
         if (proxyResp.ok) {
           const text = await proxyResp.text();
           if (text && text.trim().length > 20) {

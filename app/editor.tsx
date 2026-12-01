@@ -149,7 +149,7 @@ export default function EditorScreen() {
             </ScrollView>
 
             <View style={styles.symbolBar}>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.symbolBarContent}>
+              <ScrollView horizontal showsHorizontalScrollIndicator={Platform.OS === 'web'} contentContainerStyle={styles.symbolBarContent}>
                 {symbolKeys.map((sym, i) => (
                   <TouchableOpacity
                     key={i}

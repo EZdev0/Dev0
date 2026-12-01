@@ -8,6 +8,7 @@ import {
   ScrollView,
   TextInput,
   Switch,
+  Platform,
 } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import {
@@ -33,7 +34,7 @@ import {
   Fingerprint,
 } from 'lucide-react-native';
 import { IDE } from '@/constants/colors';
-import { AI_PROVIDERS, AIProviderType, AppSettings } from '@/types';
+import { AI_PROVIDERS, AIProviderType, AppSettings, formatModelDisplayLabel } from '@/types';
 import {
   FreePoolState,
   SharedPoolKey,
@@ -126,6 +127,7 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
   // Share Key Form State
   const [shareProvider, setShareProvider] = useState<AIProviderType>('groq');
   const [shareModel, setShareModel] = useState<string>('llama-3.3-70b-versatile');
+  const [shareModelQuery, setShareModelQuery] = useState<string>('');
   const [shareRawKey, setShareRawKey] = useState<string>('');
   const [shareTokenLimit, setShareTokenLimit] = useState<string>('100000');
   const [shareDurationMins, setShareDurationMins] = useState<number | null>(120);
@@ -152,6 +154,10 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
   const [chatPromptDraft, setChatPromptDraft] = useState<string>(
     settings?.customChatModePrompt || '',
   );
+  const [pendingRoleChange, setPendingRoleChange] = useState<{
+    user: GovernanceUser;
+    nextRole: 'admin' | 'user';
+  } | null>(null);
 
   // Safe Guest fallback — NEVER fall back to poolState.users[0] (prevents privilege retention on sign-out)
   const currentUser = useMemo(
@@ -199,6 +205,27 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
     if (isOwner) return allLogs;
     return allLogs.filter(l => l.userId === poolState.currentUserId);
   }, [poolState.chatDebugLogs, poolState.currentUserId, isOwner]);
+
+  const visibleNotifications = useMemo(() => {
+    const allNotifs = poolState.notifications || [];
+    if (isOwner) return allNotifs;
+    return allNotifs.filter(
+      n =>
+        !n.id.startsWith('sec_') &&
+        (!n.ownerUserId || n.ownerUserId === poolState.currentUserId),
+    );
+  }, [poolState.notifications, poolState.currentUserId, isOwner]);
+
+  const ownerSecurityAlerts = useMemo(() => {
+    if (!isOwner) return [];
+    return (poolState.notifications || []).filter(
+      n =>
+        n.id.startsWith('sec_') ||
+        n.level === 'critical' ||
+        n.title.toLowerCase().includes('owner') ||
+        n.title.toLowerCase().includes('security'),
+    );
+  }, [poolState.notifications, isOwner]);
 
   const selectedProviderModels = useMemo(() => {
     const prov = AI_PROVIDERS.find(p => p.id === shareProvider);
@@ -430,16 +457,18 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
                     </View>
 
                     <Text style={styles.inputLabel}>1. Select Provider</Text>
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
+                    <View style={[styles.presetRow, { marginBottom: 10 }]}>
                       {AI_PROVIDERS.filter(p => p.id !== 'custom').map(prov => (
                         <TouchableOpacity
                           key={prov.id}
                           style={[
                             styles.chipBtn,
+                            { marginRight: 0 },
                             shareProvider === prov.id && styles.chipBtnActive,
                           ]}
                           onPress={() => {
                             setShareProvider(prov.id);
+                            setShareModelQuery('');
                             if (prov.models[0]) setShareModel(prov.models[0].id);
                           }}
                         >
@@ -453,27 +482,50 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
                           </Text>
                         </TouchableOpacity>
                       ))}
-                    </ScrollView>
+                    </View>
 
-                    <Text style={styles.inputLabel}>2. Select Model</Text>
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
-                      {selectedProviderModels.map(m => (
-                        <TouchableOpacity
-                          key={m.id}
-                          style={[styles.chipBtn, shareModel === m.id && styles.chipBtnActive]}
-                          onPress={() => setShareModel(m.id)}
-                        >
-                          <Text
+                    <Text style={styles.inputLabel}>
+                      2. Select Model ({selectedProviderModels.length})
+                    </Text>
+                    {selectedProviderModels.length > 5 && (
+                      <TextInput
+                        style={[styles.textInput, { marginBottom: 8 }]}
+                        value={shareModelQuery}
+                        onChangeText={setShareModelQuery}
+                        placeholder="Filter models by name or ID..."
+                        placeholderTextColor={IDE.muted}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                      />
+                    )}
+                    <View style={[styles.presetRow, { marginBottom: 10 }]}>
+                      {selectedProviderModels
+                        .filter(m => {
+                          const q = shareModelQuery.trim().toLowerCase();
+                          if (!q) return true;
+                          return m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q);
+                        })
+                        .map(m => (
+                          <TouchableOpacity
+                            key={m.id}
                             style={[
-                              styles.chipBtnText,
-                              shareModel === m.id && styles.chipBtnTextActive,
+                              styles.chipBtn,
+                              { marginRight: 0 },
+                              shareModel === m.id && styles.chipBtnActive,
                             ]}
+                            onPress={() => setShareModel(m.id)}
                           >
-                            {m.name} ({m.id})
-                          </Text>
-                        </TouchableOpacity>
-                      ))}
-                    </ScrollView>
+                            <Text
+                              style={[
+                                styles.chipBtnText,
+                                shareModel === m.id && styles.chipBtnTextActive,
+                              ]}
+                            >
+                              {formatModelDisplayLabel(m.name, m.id)}
+                            </Text>
+                          </TouchableOpacity>
+                        ))}
+                    </View>
 
                     <Text style={styles.inputLabel}>3. API Key (Strictly Masked for Others)</Text>
                     <TextInput
@@ -840,7 +892,7 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
 
                 <View style={[styles.sectionHeaderRow, { marginTop: 12 }]}>
                   <Text style={styles.sectionHeading}>Real-Time Pool Alerts & Key Rotation Logs</Text>
-                  {poolState.notifications.length > 0 && (
+                  {visibleNotifications.length > 0 && (
                     <TouchableOpacity onPress={onClearNotifications}>
                       <Text style={{ fontSize: 12, color: IDE.primary, fontWeight: '600' }}>
                         Clear All
@@ -849,10 +901,10 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
                   )}
                 </View>
 
-                {poolState.notifications.length === 0 ? (
+                {visibleNotifications.length === 0 ? (
                   <Text style={styles.emptyNote}>No warnings or key rotation alerts.</Text>
                 ) : (
-                  poolState.notifications.map(n => (
+                  visibleNotifications.map(n => (
                     <View key={n.id} style={styles.notifCard}>
                       <AlertTriangle
                         size={16}
@@ -865,7 +917,12 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
                         }
                       />
                       <View style={{ flex: 1 }}>
-                        <Text style={styles.notifTitle}>{n.title}</Text>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                          <Text style={[styles.notifTitle, { flex: 1 }]}>{n.title}</Text>
+                          <Text style={{ fontSize: 10, color: IDE.muted, fontVariant: ['tabular-nums'] }}>
+                            {new Date(n.timestamp).toLocaleTimeString()}
+                          </Text>
+                        </View>
                         <Text style={styles.notifMsg}>{n.message}</Text>
                       </View>
                     </View>
@@ -1109,6 +1166,59 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
                   </View>
                 ) : (
                   <>
+                    {/* Dedicated Owner Security Notifications & Governance Audit Feed */}
+                    {isOwner && (
+                      <View style={[styles.shareFormCard, { marginTop: 12 }]}>
+                        <View style={styles.sectionHeaderRow}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                            <Shield size={14} color={IDE.warning} />
+                            <Text style={styles.sectionHeading}>
+                              Owner Security Alerts ({ownerSecurityAlerts.length})
+                            </Text>
+                          </View>
+                          {ownerSecurityAlerts.length > 0 && (
+                            <TouchableOpacity onPress={onClearNotifications}>
+                              <Text style={{ fontSize: 11, color: IDE.primary, fontWeight: '600' }}>
+                                Clear Alerts
+                              </Text>
+                            </TouchableOpacity>
+                          )}
+                        </View>
+                        <Text style={styles.recommendDesc}>
+                          Exclusive Owner audit stream for Admin promotions, demotions, key cutoffs, and blocked unauthorized access attempts.
+                        </Text>
+                        {ownerSecurityAlerts.length === 0 ? (
+                          <Text style={[styles.emptyNote, { paddingVertical: 8 }]}>
+                            No security alerts recorded. Single-Owner Lock is active.
+                          </Text>
+                        ) : (
+                          ownerSecurityAlerts.slice(0, 8).map(alert => (
+                            <View key={alert.id} style={[styles.notifCard, { marginTop: 6, marginBottom: 0 }]}>
+                              <AlertTriangle
+                                size={15}
+                                color={
+                                  alert.level === 'critical'
+                                    ? IDE.danger
+                                    : alert.level === 'warning'
+                                      ? IDE.warning
+                                      : IDE.primary
+                                }
+                              />
+                              <View style={{ flex: 1 }}>
+                                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                                  <Text style={[styles.notifTitle, { flex: 1 }]}>{alert.title}</Text>
+                                  <Text style={{ fontSize: 10, color: IDE.muted, fontVariant: ['tabular-nums'] }}>
+                                    {new Date(alert.timestamp).toLocaleTimeString()}
+                                  </Text>
+                                </View>
+                                <Text style={styles.notifMsg}>{alert.message}</Text>
+                              </View>
+                            </View>
+                          ))
+                        )}
+                      </View>
+                    )}
+
                     <View style={[styles.sectionHeaderRow, { marginTop: 12, marginBottom: 8 }]}>
                       <Text style={[styles.sectionHeading, { flex: 1 }]}>
                         {isOwner
@@ -1266,7 +1376,10 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
                                 <TouchableOpacity
                                   style={styles.adminBtn}
                                   onPress={() =>
-                                    onSetUserRole(u.id, u.role === 'admin' ? 'user' : 'admin')
+                                    setPendingRoleChange({
+                                      user: u,
+                                      nextRole: u.role === 'admin' ? 'user' : 'admin',
+                                    })
                                   }
                                 >
                                   <Shield size={12} color={IDE.accent} />
@@ -1322,6 +1435,136 @@ export const FreeAIPoolModal: React.FC<FreeAIPoolModalProps> = ({
               </>
             )}
           </ScrollView>
+
+          {/* Owner Verification Dialog for Admin Promotion / Demotion */}
+          {pendingRoleChange && isOwner && (
+            <View
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                right: 0,
+                bottom: 0,
+                backgroundColor: 'rgba(5, 8, 16, 0.84)',
+                justifyContent: 'center',
+                alignItems: 'center',
+                padding: 20,
+              }}
+            >
+              <View
+                style={{
+                  width: '100%',
+                  maxWidth: 440,
+                  backgroundColor: IDE.surface,
+                  borderRadius: 12,
+                  borderWidth: 1,
+                  borderColor:
+                    pendingRoleChange.nextRole === 'admin' ? IDE.warning + '90' : IDE.border,
+                  padding: 18,
+                }}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+                  <Shield
+                    size={18}
+                    color={pendingRoleChange.nextRole === 'admin' ? IDE.warning : IDE.primary}
+                  />
+                  <Text style={{ fontSize: 15, fontWeight: '700', color: IDE.text, flex: 1 }}>
+                    {pendingRoleChange.nextRole === 'admin'
+                      ? 'Verify Owner Action: Grant Admin Role'
+                      : 'Verify Owner Action: Revoke Admin Role'}
+                  </Text>
+                </View>
+
+                <Text style={{ fontSize: 12, color: IDE.textSecondary, lineHeight: 18 }}>
+                  {pendingRoleChange.nextRole === 'admin'
+                    ? 'Confirm that you want to promote this verified user to Admin. Admins can moderate regular members and adjust member token quotas, but can NEVER view private chats or claim Owner privileges.'
+                    : 'Confirm that you want to demote this Admin back to a standard Member account.'}
+                </Text>
+
+                <View
+                  style={{
+                    marginTop: 12,
+                    padding: 12,
+                    borderRadius: 8,
+                    backgroundColor: IDE.bg,
+                    borderWidth: 1,
+                    borderColor: IDE.border,
+                    gap: 6,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: IDE.text }}>
+                    Username: {getUserDisplayLabel(pendingRoleChange.user)}
+                  </Text>
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      color: IDE.primary,
+                      fontFamily: Platform.OS === 'web' ? 'monospace' : undefined,
+                      fontVariant: ['tabular-nums'],
+                    }}
+                    selectable
+                  >
+                    Unique User ID: {pendingRoleChange.user.id}
+                  </Text>
+                  <Text style={{ fontSize: 11, color: IDE.muted }}>
+                    Masked Email: {maskEmailAddress(pendingRoleChange.user.email)}
+                  </Text>
+                </View>
+
+                <Text style={{ fontSize: 11, color: IDE.muted, marginTop: 10 }}>
+                  This action will be recorded in your Owner Security Alerts feed.
+                </Text>
+
+                <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+                  <TouchableOpacity
+                    style={[
+                      styles.offerKeyBtn,
+                      { backgroundColor: IDE.bg, borderWidth: 1, borderColor: IDE.border },
+                    ]}
+                    onPress={() => setPendingRoleChange(null)}
+                  >
+                    <Text style={[styles.offerKeyBtnText, { color: IDE.text }]}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[
+                      styles.offerKeyBtn,
+                      {
+                        backgroundColor:
+                          pendingRoleChange.nextRole === 'admin' ? IDE.warning : IDE.primary,
+                      },
+                    ]}
+                    onPress={() => {
+                      if (onSetUserRole) {
+                        onSetUserRole(pendingRoleChange.user.id, pendingRoleChange.nextRole);
+                        setAuthFeedback(
+                          pendingRoleChange.nextRole === 'admin'
+                            ? `Verified: ${getUserDisplayLabel(pendingRoleChange.user)} promoted to Admin (Owner alert logged).`
+                            : `Verified: ${getUserDisplayLabel(pendingRoleChange.user)} demoted to Member (Owner alert logged).`,
+                        );
+                        setTimeout(() => setAuthFeedback(null), 5000);
+                      }
+                      setPendingRoleChange(null);
+                    }}
+                  >
+                    <CheckCircle
+                      size={14}
+                      color={pendingRoleChange.nextRole === 'admin' ? '#000' : '#fff'}
+                    />
+                    <Text
+                      style={[
+                        styles.offerKeyBtnText,
+                        { color: pendingRoleChange.nextRole === 'admin' ? '#000' : '#fff' },
+                      ]}
+                    >
+                      {pendingRoleChange.nextRole === 'admin'
+                        ? 'Confirm Make Admin'
+                        : 'Confirm Demote'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+          )}
         </View>
       </View>
     </Modal>
@@ -1338,7 +1581,8 @@ const styles = StyleSheet.create({
   },
   floatingWindow: {
     width: '100%',
-    maxWidth: 660,
+    maxWidth: 680,
+    height: '88%',
     maxHeight: '90%',
     backgroundColor: IDE.surface,
     borderRadius: 14,
@@ -1425,9 +1669,11 @@ const styles = StyleSheet.create({
   },
   body: {
     flex: 1,
+    minHeight: 0,
   },
   bodyContent: {
     padding: 16,
+    paddingBottom: 28,
   },
   recommendBanner: {
     flexDirection: 'row',

@@ -61,7 +61,7 @@ const ToolCallView = React.memo(({ toolCall }: Props) => {
   const label = TOOL_LABELS[toolCall.name] || toolCall.name;
 
   const argsStr = Object.entries(toolCall.arguments || {})
-    .filter(([_, v]) => v !== undefined && v !== null)
+    .filter((entry) => entry[1] !== undefined && entry[1] !== null)
     .map(([k, v]) => {
       const val = typeof v === 'string' ? (v.length > 60 ? v.slice(0, 60) + '...' : v) : JSON.stringify(v);
       return k + ': ' + val;

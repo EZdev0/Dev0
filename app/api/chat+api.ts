@@ -1,7 +1,9 @@
 import { ExpoRequest } from 'expo-router/server';
+import { isAllowedExactHostUrl, safeServerFetch } from '@/utils/url-safety';
 
 const RORK_DEFAULT_ENDPOINT = 'https://toolkit.rork.com/agent/chat';
 const POLLINATIONS_OPENAI_ENDPOINT = 'https://text.pollinations.ai/openai';
+const ALLOWED_CHAT_HOSTS = ['toolkit.rork.com', 'text.pollinations.ai'] as const;
 export const DEFAULT_RORK_MODEL = 'gpt-4o-mini';
 const MAX_MESSAGE_CONTENT_LENGTH = 6000;
 
@@ -41,23 +43,27 @@ export async function POST(request: ExpoRequest) {
       ? body.endpoint.trim()
       : RORK_DEFAULT_ENDPOINT;
 
-    const allowedPrefixes = [
-      'https://toolkit.rork.com',
-      'https://text.pollinations.ai',
-    ];
-    if (!allowedPrefixes.some(prefix => endpoint.startsWith(prefix))) {
-      return Response.json({ error: 'Invalid endpoint' }, { status: 400 });
+    const hostCheck = isAllowedExactHostUrl(endpoint, ALLOWED_CHAT_HOSTS);
+    if (!hostCheck.allowed || !hostCheck.normalizedUrl) {
+      return Response.json(
+        { error: hostCheck.reason || 'Invalid endpoint' },
+        { status: 400, headers: { 'Cache-Control': 'no-store' } },
+      );
     }
+
+    const validatedEndpoint = hostCheck.normalizedUrl;
+    const isRorkHost = hostCheck.hostname === 'toolkit.rork.com';
+    const isPollinationsHost = hostCheck.hostname === 'text.pollinations.ai';
 
     const safeModel =
       typeof body?.model === 'string' && body.model.trim().length > 0
         ? body.model.trim()
-        : endpoint.startsWith('https://text.pollinations.ai')
+        : isPollinationsHost
           ? 'openai'
           : DEFAULT_RORK_MODEL;
 
     // Try primary endpoint first with 2x exponential backoff retries (when targeting Rork)
-    if (endpoint.startsWith('https://toolkit.rork.com')) {
+    if (isRorkHost) {
       const rorkPayload = body.messages
         ? { ...body, model: safeModel, messages: body.messages }
         : { ...body, model: safeModel };
@@ -70,15 +76,20 @@ export async function POST(request: ExpoRequest) {
           if (attempt > 0) {
             await sleep(300 * Math.pow(2, attempt - 1));
           }
-          const response = await fetch(endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: serializedRorkPayload,
-            signal: AbortSignal.timeout(25000),
-          });
+          const response = await safeServerFetch(
+            validatedEndpoint,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: serializedRorkPayload,
+              signal: AbortSignal.timeout(25000),
+            },
+            { allowLocalLlmPorts: false, maxRedirects: 2 },
+          );
 
           if (response.ok) {
             const newHeaders = new Headers(response.headers);
+            newHeaders.set('Cache-Control', 'no-store');
             return new Response(response.body, {
               status: response.status,
               statusText: response.statusText,
@@ -98,19 +109,26 @@ export async function POST(request: ExpoRequest) {
 
     // Keyless 100% Free Fallback: Pollinations OpenAI-compatible endpoint
     const openAIMessages = normalizeMessagesForOpenAI(body?.messages || []);
-    const pollResponse = await fetch(POLLINATIONS_OPENAI_ENDPOINT, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: 'openai',
-        messages: openAIMessages.length > 0 ? openAIMessages : [{ role: 'user', content: 'Hello' }],
-      }),
-      signal: AbortSignal.timeout(45000),
-    });
+    const pollResponse = await safeServerFetch(
+      POLLINATIONS_OPENAI_ENDPOINT,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'openai',
+          messages: openAIMessages.length > 0 ? openAIMessages : [{ role: 'user', content: 'Hello' }],
+        }),
+        signal: AbortSignal.timeout(45000),
+      },
+      { allowLocalLlmPorts: false, maxRedirects: 2 },
+    );
 
     if (!pollResponse.ok) {
       const errText = await pollResponse.text().catch(() => 'Pollinations error');
-      return Response.json({ error: `Fallback AI failed (${pollResponse.status}): ${errText}` }, { status: pollResponse.status });
+      return Response.json(
+        { error: `Fallback AI failed (${pollResponse.status}): ${errText}` },
+        { status: pollResponse.status, headers: { 'Cache-Control': 'no-store' } },
+      );
     }
 
     const pollData = await pollResponse.json();
@@ -119,15 +137,21 @@ export async function POST(request: ExpoRequest) {
       pollData?.completion ||
       '';
 
-    return Response.json({
-      ...pollData,
-      completion: completionText,
-      usedFallback: true,
-      fallbackProvider: 'pollinations',
-    });
+    return Response.json(
+      {
+        ...pollData,
+        completion: completionText,
+        usedFallback: true,
+        fallbackProvider: 'pollinations',
+      },
+      { headers: { 'Cache-Control': 'no-store' } },
+    );
   } catch (error: any) {
     console.error('API proxy error:', error);
-    return Response.json({ error: error.message || 'Internal Server Error' }, { status: 500 });
+    return Response.json(
+      { error: error.message || 'Internal Server Error' },
+      { status: 500, headers: { 'Cache-Control': 'no-store' } },
+    );
   }
 }
 

@@ -333,7 +333,7 @@ function containsError(content: string): boolean {
   return errorKeywords.some(keyword => content.includes(keyword));
 }
 
-function isDecision(content: string, message: ChatMessage): boolean {
+function isDecision(content: string, _message: ChatMessage): boolean {
   const decisionPatterns = [
     'wir machen', 'we will', 'entscheidung:', 'decision:',
     'ich habe mich entschieden', 'i decided', 'lassen uns',

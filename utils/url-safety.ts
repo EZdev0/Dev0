@@ -18,7 +18,7 @@ export interface UrlSafetyResult {
   reason?: string;
 }
 
-const ALLOWED_LOCAL_LLM_PORTS = new Set(['1234', '11434', '8080']);
+const ALLOWED_LOCAL_LLM_PORTS = new Set(['1234', '11434', '8080', '8000']);
 
 const BLOCKED_EXACT_HOSTS = new Set([
   'localhost',
@@ -91,6 +91,131 @@ function isPrivateOrReservedIpv6(host: string): boolean {
   return false;
 }
 
+function normalizeCandidateScheme(rawUrl: string): string {
+  let candidate = (rawUrl || '').trim();
+  if (!candidate) return '';
+  if (candidate.startsWith('ttps://')) candidate = 'https://' + candidate.slice(7);
+  else if (candidate.startsWith('ttp://')) candidate = 'http://' + candidate.slice(6);
+
+  if (candidate.startsWith('/')) {
+    return candidate;
+  }
+
+  const hasExplicitScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(candidate);
+  const looksLikeBareHostPort = /^[a-zA-Z0-9.-]+:\d+(\/|$)/.test(candidate);
+  if (!hasExplicitScheme || looksLikeBareHostPort) {
+    const lower = candidate.toLowerCase();
+    const isBareLocal =
+      lower.startsWith('localhost') ||
+      lower.startsWith('127.0.0.1') ||
+      lower.startsWith('0.0.0.0') ||
+      lower.startsWith('[::1]');
+    return (isBareLocal ? 'http://' : 'https://') + candidate;
+  }
+  return candidate;
+}
+
+/**
+ * Returns true if the URL points to localhost, loopback, `.local`, or an RFC 1918 LAN IP.
+ * Browser clients fetch these directly so local Ollama / LM Studio / vLLM servers work even
+ * when Dev0 is hosted on Netlify or Cloud Run, while server-side proxies strictly block them.
+ */
+export function isLocalEndpointUrl(rawUrl: string): boolean {
+  const candidate = normalizeCandidateScheme(rawUrl);
+  if (!candidate || candidate.startsWith('/')) return false;
+  try {
+    const parsed = new URL(candidate);
+    const host = stripBrackets(parsed.hostname.toLowerCase());
+    if (
+      host === 'localhost' ||
+      host === 'localhost.localdomain' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local')
+    ) {
+      return true;
+    }
+    const v4 = parseIpv4Octets(host);
+    if (v4) {
+      const [a, b] = v4;
+      if (a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31)) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function normalizeOpenAIEndpointRoot(rawEndpoint: string): {
+  isRelative: boolean;
+  alreadyChatCompletions: boolean;
+  base: string;
+} {
+  const candidate = normalizeCandidateScheme(rawEndpoint);
+  if (!candidate) {
+    return { isRelative: false, alreadyChatCompletions: false, base: '' };
+  }
+  if (candidate.startsWith('/')) {
+    return { isRelative: true, alreadyChatCompletions: true, base: candidate.replace(/\/+$/, '') };
+  }
+
+  let cleanBase: string;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { isRelative: false, alreadyChatCompletions: true, base: candidate };
+    }
+    cleanBase = `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    cleanBase = candidate.replace(/\/+$/, '');
+  }
+
+  // Self-heal accidental duplicated version/leaf segments such as:
+  // .../v1/chat/v1/chat/completions, .../v1/models/v1/chat/completions, .../v1/v1/models
+  cleanBase = cleanBase
+    .replace(/\/(v\d+(?:beta|alpha)?)\/(?:chat|models|completions)\/\1(?=\/|$)/gi, '/$1')
+    .replace(/\/(v\d+(?:beta|alpha)?)\/\1(?=\/|$)/gi, '/$1');
+
+  const alreadyChatCompletions = /\/chat\/completions$/i.test(cleanBase);
+  return { isRelative: false, alreadyChatCompletions, base: cleanBase };
+}
+
+/**
+ * Resolves any user-provided OpenAI-compatible base or leaf URL cleanly to its
+ * `/chat/completions` endpoint without EVER creating double `/v1/v1` or `/v1/chat/v1`.
+ */
+export function resolveOpenAIChatCompletionsUrl(rawEndpoint: string): string {
+  const { isRelative, alreadyChatCompletions, base } = normalizeOpenAIEndpointRoot(rawEndpoint);
+  if (!base) return 'https://api.openai.com/v1/chat/completions';
+  if (isRelative || alreadyChatCompletions) return base;
+
+  const stripped = base.replace(/\/(?:chat\/completions|chat|completions|models|responses)$/i, '');
+  if (/\/v\d+(?:beta|alpha)?(?:\/openai)?$/i.test(stripped)) {
+    return `${stripped}/chat/completions`;
+  }
+  return `${stripped}/v1/chat/completions`;
+}
+
+/**
+ * Resolves any user-provided OpenAI-compatible base or leaf URL cleanly to its
+ * `/models` discovery endpoint without EVER creating double `/v1/v1` or `/v1/chat/v1`.
+ */
+export function resolveOpenAIModelsUrl(rawEndpoint: string): string {
+  const { isRelative, base } = normalizeOpenAIEndpointRoot(rawEndpoint);
+  if (!base) return 'https://api.openai.com/v1/models';
+  if (isRelative) return base;
+
+  const stripped = base.replace(/\/(?:chat\/completions|chat|completions|models|responses)$/i, '');
+  if (/\/v\d+(?:beta|alpha)?(?:\/openai)?$/i.test(stripped)) {
+    return `${stripped}/models`;
+  }
+  return `${stripped}/v1/models`;
+}
+
 export function validateOutboundUrl(
   rawUrl: string,
   options: UrlSafetyOptions = {},
@@ -114,7 +239,13 @@ export function validateOutboundUrl(
       return { safe: false, reason: 'Only http and https URLs are permitted.' };
     }
   } else if (!candidate.startsWith('http://') && !candidate.startsWith('https://')) {
-    candidate = 'https://' + candidate;
+    const lower = candidate.toLowerCase();
+    const isBareLocal =
+      lower.startsWith('localhost') ||
+      lower.startsWith('127.0.0.1') ||
+      lower.startsWith('0.0.0.0') ||
+      lower.startsWith('[::1]');
+    candidate = (isBareLocal ? 'http://' : 'https://') + candidate;
   }
 
   let parsed: URL;
@@ -137,7 +268,7 @@ export function validateOutboundUrl(
     return { safe: false, reason: 'URL hostname is missing.' };
   }
 
-  // Optional exception strictly for local Ollama / LM Studio model discovery ports
+  // Optional exception strictly for local Ollama / LM Studio / vLLM model discovery ports
   if (
     options.allowLocalLlmPorts &&
     (host === 'localhost' || host === '127.0.0.1') &&
@@ -179,3 +310,125 @@ export function validateOutboundUrl(
 
   return { safe: true, normalizedUrl: parsed.toString() };
 }
+
+export interface ExactHostCheckResult {
+  allowed: boolean;
+  normalizedUrl?: string;
+  hostname?: string;
+  reason?: string;
+}
+
+/**
+ * Validates that a URL uses HTTPS and matches an exact allowlisted hostname
+ * (preventing prefix bypasses like `https://toolkit.rork.com.attacker.com`).
+ */
+export function isAllowedExactHostUrl(
+  rawUrl: string,
+  allowedHosts: readonly string[],
+): ExactHostCheckResult {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) {
+    return { allowed: false, reason: 'URL is required.' };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { allowed: false, reason: 'Invalid URL format.' };
+  }
+  if (parsed.protocol !== 'https:') {
+    return { allowed: false, reason: 'Only HTTPS URLs are permitted.' };
+  }
+  if (parsed.username || parsed.password) {
+    return { allowed: false, reason: 'URLs with embedded credentials are not permitted.' };
+  }
+  const host = stripBrackets(parsed.hostname.toLowerCase());
+  const normalizedAllowed = new Set(allowedHosts.map(h => h.toLowerCase()));
+  if (!normalizedAllowed.has(host)) {
+    return { allowed: false, reason: `Host "${host}" is not in the allowlist.` };
+  }
+  return { allowed: true, normalizedUrl: parsed.toString(), hostname: host };
+}
+
+export interface SafeServerFetchOptions extends UrlSafetyOptions {
+  maxRedirects?: number;
+  fetchImpl?: typeof fetch;
+}
+
+const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * Performs a server-side HTTP fetch with `redirect: 'manual'`, re-validating
+ * every redirect hop against `validateOutboundUrl` and stripping Authorization/Cookie
+ * headers when crossing origins.
+ */
+export async function safeServerFetch(
+  rawUrl: string,
+  init: RequestInit = {},
+  options: SafeServerFetchOptions = {},
+): Promise<Response> {
+  const maxRedirects = typeof options.maxRedirects === 'number' ? Math.max(0, options.maxRedirects) : 3;
+  const fetchFn = options.fetchImpl || fetch;
+
+  const initialCheck = validateOutboundUrl(rawUrl, options);
+  if (!initialCheck.safe || !initialCheck.normalizedUrl) {
+    throw new Error(initialCheck.reason || 'Blocked or invalid outbound URL.');
+  }
+
+  let currentUrl = initialCheck.normalizedUrl;
+  let currentInit: RequestInit = { ...init, redirect: 'manual' };
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const response = await fetchFn(currentUrl, { ...currentInit, redirect: 'manual' });
+    if (!REDIRECT_STATUS_CODES.has(response.status)) {
+      return response;
+    }
+
+    const location = response.headers.get('location');
+    if (!location) {
+      return response;
+    }
+
+    if (hop >= maxRedirects) {
+      throw new Error(`Blocked outbound request: exceeded maximum redirects (${maxRedirects}).`);
+    }
+
+    let resolvedNext: string;
+    try {
+      resolvedNext = new URL(location, currentUrl).toString();
+    } catch {
+      throw new Error('Blocked redirect: malformed Location header.');
+    }
+
+    const nextCheck = validateOutboundUrl(resolvedNext, options);
+    if (!nextCheck.safe || !nextCheck.normalizedUrl) {
+      throw new Error(`Blocked redirect target: ${nextCheck.reason || 'unsafe URL'}`);
+    }
+
+    // Strip sensitive credentials if redirect crosses origin
+    const prevOrigin = new URL(currentUrl).origin;
+    const nextOrigin = new URL(nextCheck.normalizedUrl).origin;
+    const nextHeaders = new Headers(currentInit.headers || {});
+    if (prevOrigin !== nextOrigin) {
+      nextHeaders.delete('authorization');
+      nextHeaders.delete('cookie');
+    }
+
+    const method = (currentInit.method || 'GET').toUpperCase();
+    const shouldSwitchToGet =
+      response.status === 303 ||
+      ((response.status === 301 || response.status === 302) && method === 'POST');
+
+    currentInit = {
+      ...currentInit,
+      method: shouldSwitchToGet ? 'GET' : currentInit.method,
+      body: shouldSwitchToGet ? undefined : currentInit.body,
+      headers: nextHeaders,
+      redirect: 'manual',
+    };
+    currentUrl = nextCheck.normalizedUrl;
+  }
+
+  throw new Error('Blocked outbound request: redirect resolution failed.');
+}
+

@@ -473,7 +473,7 @@ export const SynapseGraphView: React.FC<SynapseGraphViewProps> = ({
           ) : (
             <ScrollView
               horizontal
-              showsHorizontalScrollIndicator={false}
+              showsHorizontalScrollIndicator={Platform.OS === 'web'}
               style={styles.filterScroll}
               contentContainerStyle={styles.filterContent}
             >
@@ -822,7 +822,7 @@ export const SynapseGraphView: React.FC<SynapseGraphViewProps> = ({
                   <Text style={styles.connectionsHeading}>
                     Connected Synapses ({selectedNodeConnections.length})
                   </Text>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={Platform.OS === 'web'}>
                     {selectedNodeConnections.map((conn, idx) => (
                       <TouchableOpacity
                         key={`${conn.otherNode.id}_${idx}`}

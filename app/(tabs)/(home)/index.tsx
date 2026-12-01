@@ -1,7 +1,7 @@
 import React, { useState, useCallback, useMemo, useEffect } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  TextInput, Modal, FlatList, ActivityIndicator,
+  TextInput, Modal, FlatList, ActivityIndicator, Platform,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
@@ -228,6 +228,15 @@ export default function ProjectsScreen() {
       if (success) {
         console.log('[Projects] Export successful:', format);
         setShowExportModal(false);
+      } else {
+        setShowExportModal(false);
+        setNoticeMessage({
+          title: 'Export Unavailable',
+          message:
+            format === 'zip'
+              ? 'This project has no files to export yet. Create at least one file before downloading a ZIP archive.'
+              : 'Export could not be completed. Please try again.',
+        });
       }
     } catch (e) {
       console.log('[Projects] Export error:', e);
@@ -404,7 +413,7 @@ export default function ProjectsScreen() {
   return (
     <View style={styles.container}>
       <View style={styles.projectHeader}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.projectTabs}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={Platform.OS === 'web'} style={styles.projectTabs}>
           {projects.map(p => (
             <View
               key={p.id}

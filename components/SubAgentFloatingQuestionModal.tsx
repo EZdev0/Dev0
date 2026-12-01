@@ -331,6 +331,15 @@ export const SubAgentFloatingQuestionModal: React.FC<SubAgentFloatingQuestionMod
           {/* Footer Actions */}
           <View style={styles.footer}>
             <TouchableOpacity
+              style={[styles.skipBtn, isAiGenerating && { opacity: 0.6 }]}
+              onPress={() => onSkip(buildResponsePayload(true))}
+              activeOpacity={0.75}
+              disabled={isAiGenerating}
+            >
+              <Text style={styles.skipBtnText}>Skip</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
               style={[styles.aiGenerateBtn, isAiGenerating && { opacity: 0.7 }]}
               onPress={handleAiGenerateAll}
               activeOpacity={0.75}
@@ -620,6 +629,22 @@ const styles = StyleSheet.create({
     backgroundColor: IDE.bg,
     borderTopWidth: 1,
     borderTopColor: IDE.border,
+  },
+  skipBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 8,
+    backgroundColor: IDE.surface,
+    borderWidth: 1,
+    borderColor: IDE.border,
+  },
+  skipBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: IDE.textSecondary,
   },
   aiGenerateBtn: {
     flexDirection: 'row',

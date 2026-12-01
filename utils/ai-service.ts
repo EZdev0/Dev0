@@ -2,6 +2,7 @@ import { ChatMessage, ToolDefinition, AIProviderType, MemoEntry, TodoItem, AI_PR
 import { MAX_TOOL_RESULT_LENGTH, truncateToolResult, compressAndSanitizeMessagesForAPI } from '@/utils/chat-compression';
 import { runSubAISearchAgent } from '@/utils/web-tools';
 import { extractActualTokenUsage, TokenUsageRecord, inspectPromptForKeyJailbreak } from '@/utils/free-ai-pool';
+import { isLocalEndpointUrl, resolveOpenAIChatCompletionsUrl } from '@/utils/url-safety';
 
 export const DEFAULT_RORK_MODEL = 'gpt-4o-mini';
 
@@ -861,7 +862,7 @@ keywords: ["optional", "trigger", "words"]
     const blocked = Object.entries(options.toolPermissions)
       .filter(([k, v]) => v === 'blocked' && (learningActive || !isLearningTool(k)))
       .map(([k]) => k);
-    const removed = Object.entries(options.toolPermissions).filter(([_, v]) => v === 'removed').map(([k]) => k);
+    const removed = Object.entries(options.toolPermissions).filter(([, v]) => v === 'removed').map(([k]) => k);
     if (blocked.length > 0) {
       prompt += '\n## Blocked Tools\n';
       prompt += 'The following tools are blocked by the user. DO NOT use them. If you absolutely need them, ask the user to enable them in settings:\n';
@@ -1085,31 +1086,53 @@ export function isThoughtSignatureError(_status: number, errorText: string): boo
   );
 }
 
-async function callOpenAI(apiKey: string, model: string, messages: ChatMessage[], tools: ToolDefinition[], systemPrompt: string, signal: AbortSignal, endpoint?: string) {
-  let url = 'https://api.openai.com/v1/chat/completions';
-  if (endpoint) {
-    let cleanEndpoint = endpoint.trim();
-    if (cleanEndpoint.startsWith('ttps://')) cleanEndpoint = 'https://' + cleanEndpoint.substring(7);
-    else if (cleanEndpoint.startsWith('ttp://')) cleanEndpoint = 'http://' + cleanEndpoint.substring(6);
+function isBrowserWebRuntime(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof document !== 'undefined' &&
+    typeof window.location?.origin === 'string' &&
+    window.location.origin.startsWith('http')
+  );
+}
 
-    if (!cleanEndpoint.startsWith('http://') && !cleanEndpoint.startsWith('https://')) {
-      if (cleanEndpoint.startsWith('/')) {
-        // Relative URL
-      } else {
-        cleanEndpoint = 'https://' + cleanEndpoint;
-      }
-    }
-    if (cleanEndpoint.endsWith('/v1/chat/completions')) {
-      url = cleanEndpoint;
-    } else {
-      url = cleanEndpoint.replace(/\/$/, '') + '/v1/chat/completions';
-    }
-  }
+async function callOpenAI(
+  apiKey: string,
+  model: string,
+  messages: ChatMessage[],
+  tools: ToolDefinition[],
+  systemPrompt: string,
+  signal: AbortSignal,
+  endpoint?: string,
+  options?: { preferProxyOnWeb?: boolean },
+) {
+  const url = endpoint ? resolveOpenAIChatCompletionsUrl(endpoint) : 'https://api.openai.com/v1/chat/completions';
+  const cleanApiKey = (apiKey || '').trim();
+  const effectiveAuthKey = cleanApiKey && cleanApiKey !== 'rork_builtin' ? cleanApiKey : '';
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (apiKey) {
-    headers['Authorization'] = 'Bearer ' + apiKey;
+  if (effectiveAuthKey) {
+    headers['Authorization'] = 'Bearer ' + effectiveAuthKey;
   }
+
+  const canUseWebProxy =
+    isBrowserWebRuntime() &&
+    !url.startsWith('/') &&
+    !isLocalEndpointUrl(url);
+
+  const shouldStartWithProxy = Boolean(options?.preferProxyOnWeb && canUseWebProxy);
+
+  const postViaProxy = async (body: Record<string, any>) => {
+    return fetch('/api/openai-proxy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: url,
+        apiKey: effectiveAuthKey,
+        body,
+      }),
+      signal,
+    });
+  };
 
   const executeRequest = async (flattenTools: boolean) => {
     const effectiveSystemPrompt = flattenTools && tools.length > 0
@@ -1131,14 +1154,53 @@ async function callOpenAI(apiKey: string, model: string, messages: ChatMessage[]
       }));
     }
 
-    console.log('[AI] Calling OpenAI-compatible:', model, 'endpoint:', endpoint || 'openai', 'messages:', formattedMessages.length, 'flattenTools:', flattenTools);
+    console.log(
+      '[AI] Calling OpenAI-compatible:',
+      model,
+      'url:',
+      url,
+      'viaProxy:',
+      shouldStartWithProxy,
+      'messages:',
+      formattedMessages.length,
+      'flattenTools:',
+      flattenTools,
+    );
 
-    return fetch(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal,
-    });
+    if (shouldStartWithProxy) {
+      const proxyResp = await postViaProxy(body);
+      // If deployed on a static host where /api/openai-proxy does not exist, fall back to direct fetch
+      if (proxyResp.status === 404 || proxyResp.status === 405) {
+        const probeText = await proxyResp.clone().text().catch(() => '');
+        const looksLikeMissingProxyRoute =
+          !probeText.includes('"error"') && !probeText.toLowerCase().includes('invalid url');
+        if (looksLikeMissingProxyRoute) {
+          return fetch(url, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(body),
+            signal,
+          });
+        }
+      }
+      return proxyResp;
+    }
+
+    try {
+      return await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (directErr: any) {
+      // Transparent CORS / network fallback via server proxy for external endpoints on Web
+      if (canUseWebProxy && directErr?.name !== 'AbortError') {
+        console.log('[AI] Direct browser fetch failed (likely CORS), retrying via /api/openai-proxy...');
+        return await postViaProxy(body);
+      }
+      throw directErr;
+    }
   };
 
   let response = await executeRequest(false);
@@ -1221,17 +1283,40 @@ async function callOpenRouter(apiKey: string, model: string, messages: ChatMessa
 
     console.log('[AI] Calling OpenRouter:', model, 'messages:', formattedMessages.length, 'flattenTools:', flattenTools);
 
-    return fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + apiKey,
-        'HTTP-Referer': 'https://dev0.app',
-        'X-Title': 'Dev0',
-      },
-      body: JSON.stringify(body),
-      signal,
-    });
+    const openRouterHeaders = {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer ' + apiKey,
+      'HTTP-Referer': 'https://dev0.app',
+      'X-Title': 'Dev0',
+    };
+
+    try {
+      return await fetch(url, {
+        method: 'POST',
+        headers: openRouterHeaders,
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (directErr: any) {
+      if (typeof window !== 'undefined' && directErr?.name !== 'AbortError') {
+        console.log('[AI] Direct OpenRouter fetch failed (likely CORS/network), retrying via /api/openai-proxy...');
+        return fetch('/api/openai-proxy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            endpoint: url,
+            apiKey,
+            body,
+            extraHeaders: {
+              'HTTP-Referer': 'https://dev0.app',
+              'X-Title': 'Dev0',
+            },
+          }),
+          signal,
+        });
+      }
+      throw directErr;
+    }
   };
 
   let response = await executeRequest(false);
@@ -1343,7 +1428,17 @@ async function callAnthropic(apiKey: string, model: string, messages: ChatMessag
     }
   }
 
-  return { content, toolCalls };
+  const promptTextForTokens = messages.map(m => m.content || '').join('\n') + '\n' + systemPrompt;
+  const tokenUsage = extractActualTokenUsage(data, promptTextForTokens, content, 'anthropic', model);
+
+  if (tools.length > 0 && toolCalls.length === 0 && content) {
+    const { toolCalls: textCalls, cleanContent } = parseToolCallsFromText(content);
+    if (textCalls.length > 0) {
+      return { content: cleanContent, toolCalls: textCalls, tokenUsage };
+    }
+  }
+
+  return { content, toolCalls, tokenUsage };
 }
 
 async function callGemini(apiKey: string, model: string, messages: ChatMessage[], tools: ToolDefinition[], systemPrompt: string, signal: AbortSignal) {
@@ -1905,12 +2000,32 @@ async function callProviderDirect(
       return await callOpenAI(apiKey, safeModel, messages, tools, systemPrompt, signal, 'https://api.groq.com/openai');
     case 'openrouter':
       return await callOpenRouter(apiKey, safeModel, messages, tools, systemPrompt, signal);
-    case 'nvidia': {
-      const isWeb = typeof window !== 'undefined';
-      return await callOpenAI(apiKey, safeModel, messages, tools, systemPrompt, signal, isWeb ? '/api/nvidia' : 'https://integrate.api.nvidia.com');
+    case 'nvidia':
+      return await callOpenAI(
+        apiKey,
+        safeModel,
+        messages,
+        tools,
+        systemPrompt,
+        signal,
+        'https://integrate.api.nvidia.com',
+        { preferProxyOnWeb: true },
+      );
+    case 'custom': {
+      if (!customEndpoint || !customEndpoint.trim()) {
+        throw new Error('Custom Endpoint URL is missing. Please enter an OpenAI-compatible endpoint URL in Settings.');
+      }
+      return await callOpenAI(
+        apiKey,
+        safeModel,
+        messages,
+        tools,
+        systemPrompt,
+        signal,
+        customEndpoint,
+        { preferProxyOnWeb: true },
+      );
     }
-    case 'custom':
-      return await callOpenAI(apiKey, safeModel, messages, tools, systemPrompt, signal, customEndpoint);
     default:
       throw new Error('Unknown provider: ' + provider);
   }
@@ -2024,7 +2139,18 @@ export async function callAI(
             await sleep(2000);
             continue;
           }
-          throw new Error('Network error. Please check your internet connection.');
+          const isLocalCustom = provider === 'custom' && customEndpoint && isLocalEndpointUrl(customEndpoint);
+          if (isLocalCustom) {
+            throw new Error(
+              `Could not reach local endpoint (${customEndpoint}). Make sure LM Studio / Ollama / vLLM is running and allows CORS.`,
+            );
+          }
+          throw new Error('Network error while contacting AI endpoint. Please check your endpoint URL and internet connection.');
+        }
+
+        // Do not blindly retry hard 400/404 client errors (invalid URL or unknown model)
+        if (error instanceof AIError && (error.status === 400 || error.status === 404)) {
+          throw error;
         }
 
         if (attempt < maxRetries - 1) {

@@ -312,7 +312,7 @@ function buildSubAgentTaskPrompt(task: SubAgentTask): string {
 /**
  * Parst Antwort von Unteragent
  */
-function parseSubAgentResponse(response: string, agentType: SubAgentType): SubAgentResult {
+function parseSubAgentResponse(response: string, _agentType: SubAgentType): SubAgentResult {
   // Simple parsing - in production would need better logic
   const lines = response.split('\n');
   

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Modal,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -654,7 +655,7 @@ export default function MasterConceptModal({
           <View style={styles.pillarTabsBar}>
             <ScrollView
               horizontal
-              showsHorizontalScrollIndicator={false}
+              showsHorizontalScrollIndicator={Platform.OS === 'web'}
               contentContainerStyle={styles.pillarTabsContent}
             >
               {pillars.map((p, idx) => {
@@ -719,7 +720,7 @@ export default function MasterConceptModal({
               <Text style={styles.diagramLabel}>
                 {lang === 'de' ? 'SYSTEMARCHITEKTUR & DATENFLUSS' : 'SYSTEM ARCHITECTURE & DATA FLOW'}
               </Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              <ScrollView horizontal showsHorizontalScrollIndicator={Platform.OS === 'web'}>
                 <Text style={styles.diagramCode}>{activePillar.architectureAscii}</Text>
               </ScrollView>
             </View>

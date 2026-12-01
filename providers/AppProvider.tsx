@@ -38,6 +38,7 @@ import {
   getUserDisplayLabel,
   canAssignGovernanceRole,
   canModerateGovernanceUser,
+  createOwnerSecurityNotification,
   detectAuthOrKeyPlaceholder,
 } from '@/utils/free-ai-pool';
 import {
@@ -370,6 +371,24 @@ export const [AppProvider, useApp] = createContextHook(() => {
   }, [updateFreePoolState]);
 
   const removePoolKey = useCallback((keyId: string) => {
+    const current = freePoolStateRef.current;
+    const activeUser = current.users.find(u => u.id === current.currentUserId);
+    const callerIsOwner =
+      activeUser?.role === 'owner' && isVerifiedOwnerIdentity(activeUser.email, true);
+
+    if (typeof fetch !== 'undefined') {
+      fetch('/api/pool', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'remove_key',
+          keyId,
+          callerUserId: current.currentUserId,
+          callerIsOwner,
+        }),
+      }).catch(() => {});
+    }
+
     updateFreePoolState(prev => ({
       ...prev,
       sharedKeys: prev.sharedKeys.filter(k => k.id !== keyId),
@@ -405,6 +424,11 @@ export const [AppProvider, useApp] = createContextHook(() => {
         isActive?: boolean;
       },
     ) => {
+      const current = freePoolStateRef.current;
+      const activeUser = current.users.find(u => u.id === current.currentUserId);
+      const callerIsOwner =
+        activeUser?.role === 'owner' && isVerifiedOwnerIdentity(activeUser.email, true);
+
       updateFreePoolState(prev => ({
         ...prev,
         sharedKeys: prev.sharedKeys.map(k => {
@@ -433,6 +457,8 @@ export const [AppProvider, useApp] = createContextHook(() => {
               body: JSON.stringify({
                 action: 'update_key_thresholds',
                 keyId: updated.id,
+                callerUserId: prev.currentUserId,
+                callerIsOwner,
                 notifyAtPercent: updated.notifyAtPercent,
                 emergencyCutoffEnabled: updated.emergencyCutoffEnabled,
                 emergencyCutoffPercent: updated.emergencyCutoffPercent,
@@ -500,6 +526,21 @@ export const [AppProvider, useApp] = createContextHook(() => {
             ? validateUsername(opts.username).normalized
             : undefined;
 
+        const ownerImpersonationBlocked = requestedRole === 'owner' && enforcedRole !== 'owner';
+        const impersonationAlert = ownerImpersonationBlocked
+          ? [
+              createOwnerSecurityNotification({
+                event: 'owner_impersonation_blocked',
+                actorLabel: 'System Guard',
+                targetUserId: opts.firebaseUid || existing?.id || cleanEmail,
+                targetLabel: incomingValidUsername || existing?.username || displayName || NEUTRAL_UNSET_USERNAME,
+                targetMaskedEmail: maskEmailAddress(cleanEmail),
+                ownerUserId: prev.ownerClaimedByUserId || undefined,
+                timestamp: now,
+              }),
+            ]
+          : [];
+
         if (existing) {
           const nextRole: PoolUserRole = enforceSingleOwnerRole(
             requestedRole || existing.role,
@@ -535,6 +576,10 @@ export const [AppProvider, useApp] = createContextHook(() => {
             authProvider,
             ownerClaimedByUserId:
               nextRole === 'owner' ? canonicalId : prev.ownerClaimedByUserId,
+            notifications:
+              impersonationAlert.length > 0
+                ? [...impersonationAlert, ...prev.notifications].slice(0, 30)
+                : prev.notifications,
             users: prev.users.map(u =>
               u.id === existing.id
                 ? {
@@ -599,6 +644,10 @@ export const [AppProvider, useApp] = createContextHook(() => {
           authProvider,
           ownerClaimedByUserId:
             enforcedRole === 'owner' ? newUserId : prev.ownerClaimedByUserId,
+          notifications:
+            impersonationAlert.length > 0
+              ? [...impersonationAlert, ...prev.notifications].slice(0, 30)
+              : prev.notifications,
           users: [...prev.users, newUser],
         };
       });
@@ -836,12 +885,16 @@ export const [AppProvider, useApp] = createContextHook(() => {
 
   const setUserRole = useCallback(
     (userId: string, role: PoolUserRole) => {
-      if (role !== 'admin' && role !== 'user') return;
       const current = freePoolStateRef.current;
       const caller = current.users.find(u => u.id === current.currentUserId);
       const target = current.users.find(u => u.id === userId);
+      const ownerId =
+        current.ownerClaimedByUserId ||
+        current.users.find(u => u.role === 'owner')?.id;
+
       if (
         !target ||
+        (role !== 'admin' && role !== 'user') ||
         !canAssignGovernanceRole({
           callerRole: caller?.role,
           callerEmail: caller?.email,
@@ -852,12 +905,35 @@ export const [AppProvider, useApp] = createContextHook(() => {
           nextRole: role,
         })
       ) {
+        const alertNotif = createOwnerSecurityNotification({
+          event: role === 'owner' ? 'owner_impersonation_blocked' : 'unauthorized_role_attempt',
+          actorLabel: caller ? `${getUserDisplayLabel(caller)} [${caller.id}]` : 'Unknown Caller',
+          targetUserId: target?.id || userId,
+          targetLabel: target ? getUserDisplayLabel(target) : userId,
+          targetMaskedEmail: target ? maskEmailAddress(target.email) : undefined,
+          ownerUserId: ownerId,
+          detail: `Requested role "${role}" was denied by Exclusive Single-Owner Lock.`,
+        });
+        updateFreePoolState(prev => ({
+          ...prev,
+          notifications: [alertNotif, ...prev.notifications].slice(0, 30),
+        }));
         return;
       }
+
+      const auditNotif = createOwnerSecurityNotification({
+        event: role === 'admin' ? 'admin_promoted' : 'admin_demoted',
+        actorLabel: caller ? getUserDisplayLabel(caller) : 'Owner',
+        targetUserId: target.id,
+        targetLabel: getUserDisplayLabel(target),
+        targetMaskedEmail: maskEmailAddress(target.email),
+        ownerUserId: ownerId || caller?.id,
+      });
 
       updateFreePoolState(prev => ({
         ...prev,
         users: prev.users.map(u => (u.id === userId ? { ...u, role } : u)),
+        notifications: [auditNotif, ...prev.notifications].slice(0, 30),
       }));
       void updateFirestoreUserGovernance(target.firebaseUid || target.id, { role });
     },

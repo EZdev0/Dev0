@@ -26,7 +26,7 @@ import {
   estimateTokensBPE,
   extractActualTokenUsage,
 } from '@/utils/free-ai-pool';
-import { validateOutboundUrl } from '@/utils/url-safety';
+import { resolveOpenAIChatCompletionsUrl, safeServerFetch, validateOutboundUrl } from '@/utils/url-safety';
 
 interface VaultKeyEntry {
   meta: SharedPoolKey;
@@ -35,6 +35,10 @@ interface VaultKeyEntry {
 
 const SERVER_KEY_VAULT = new Map<string, VaultKeyEntry>();
 const SERVER_NOTIFICATIONS: PoolNotification[] = [];
+const NO_STORE_HEADERS = {
+  'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
+};
 
 function genVaultId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -48,7 +52,37 @@ function sanitizeMetaForClient(meta: SharedPoolKey): SharedPoolKey {
   };
 }
 
-export async function GET() {
+function canCallerMutateKey(
+  entry: VaultKeyEntry,
+  callerUserId: string,
+  callerIsOwner: boolean,
+): boolean {
+  if (callerIsOwner) return true;
+  if (!callerUserId) return false;
+  return entry.meta.ownerUserId === callerUserId;
+}
+
+function filterNotificationsForCaller(callerUserId?: string, includeAllForOwner?: boolean): PoolNotification[] {
+  if (includeAllForOwner) {
+    return SERVER_NOTIFICATIONS.slice(0, 50);
+  }
+  if (!callerUserId) {
+    return [];
+  }
+  return SERVER_NOTIFICATIONS.filter(n => n.ownerUserId === callerUserId).slice(0, 50);
+}
+
+export async function GET(req?: Request) {
+  let callerUserId = '';
+  if (req?.url) {
+    try {
+      const parsed = new URL(req.url);
+      callerUserId = (parsed.searchParams.get('ownerUserId') || '').trim();
+    } catch {
+      // ignore invalid URL
+    }
+  }
+
   const keys = Array.from(SERVER_KEY_VAULT.values()).map(entry => {
     entry.meta.status = evaluatePoolKeyStatus(entry.meta);
     if (entry.meta.status === 'emergency_stop') {
@@ -57,11 +91,14 @@ export async function GET() {
     return sanitizeMetaForClient(entry.meta);
   });
 
-  return Response.json({
-    ok: true,
-    keys,
-    notifications: SERVER_NOTIFICATIONS.slice(0, 50),
-  });
+  return Response.json(
+    {
+      ok: true,
+      keys,
+      notifications: filterNotificationsForCaller(callerUserId, false),
+    },
+    { headers: NO_STORE_HEADERS },
+  );
 }
 
 export async function POST(req: Request) {
@@ -76,11 +113,20 @@ export async function POST(req: Request) {
       if (placeholderCheck.isPlaceholder) {
         return Response.json(
           { ok: false, error: placeholderCheck.reason || 'Placeholder API key rejected.' },
-          { status: 400 },
+          { status: 400, headers: NO_STORE_HEADERS },
         );
       }
 
       const keyId = String(src?.id || genVaultId('pool'));
+      const ownerUserId = String(src?.ownerUserId || body?.callerUserId || 'usr_owner').trim();
+      const existing = SERVER_KEY_VAULT.get(keyId);
+      if (existing && existing.meta.ownerUserId !== ownerUserId && body?.callerIsOwner !== true) {
+        return Response.json(
+          { ok: false, error: 'Forbidden: cannot overwrite a pool key owned by another user.' },
+          { status: 403, headers: NO_STORE_HEADERS },
+        );
+      }
+
       const now = Date.now();
       const durationMinutes =
         typeof src?.durationMinutes === 'number' && src.durationMinutes > 0
@@ -112,7 +158,7 @@ export async function POST(req: Request) {
         maskedKey: maskApiKey(rawKey),
         encodedSecret: `vault_ref_${keyId}`,
         vaultBacked: true,
-        ownerUserId: String(src?.ownerUserId || 'usr_owner'),
+        ownerUserId,
         ownerLabel: maskEmailAddress(String(src?.ownerEmail || 'owner@dev0.auth')),
         targetUserId: String(src?.targetUserId || '*'),
         tokenLimit: Math.max(0, Number(src?.tokenLimit) || 0),
@@ -132,18 +178,36 @@ export async function POST(req: Request) {
       };
 
       SERVER_KEY_VAULT.set(keyId, { meta, rawSecret: rawKey });
-      return Response.json({
-        ok: true,
-        key: sanitizeMetaForClient(meta),
-      });
+      return Response.json(
+        {
+          ok: true,
+          key: sanitizeMetaForClient(meta),
+        },
+        { headers: NO_STORE_HEADERS },
+      );
     }
 
     if (action === 'update_thresholds' || action === 'update_key_thresholds') {
       const keyId = String(body?.keyId || '');
       const entry = SERVER_KEY_VAULT.get(keyId);
       if (!entry) {
-        return Response.json({ ok: false, error: 'Key not found in server vault.' }, { status: 404 });
+        return Response.json(
+          { ok: false, error: 'Key not found in server vault.' },
+          { status: 404, headers: NO_STORE_HEADERS },
+        );
       }
+
+      const callerUserId = String(body?.callerUserId || '').trim();
+      const callerIsOwner = body?.callerIsOwner === true;
+      if (callerUserId || body?.callerIsOwner !== undefined) {
+        if (!canCallerMutateKey(entry, callerUserId, callerIsOwner)) {
+          return Response.json(
+            { ok: false, error: 'Forbidden: only the key owner or system Owner can modify thresholds.' },
+            { status: 403, headers: NO_STORE_HEADERS },
+          );
+        }
+      }
+
       if (typeof body?.notifyAtPercent === 'number') {
         entry.meta.notifyAtPercent = Math.min(99, Math.max(5, body.notifyAtPercent));
       }
@@ -157,10 +221,45 @@ export async function POST(req: Request) {
         entry.meta.isActive = body.isActive;
       }
       entry.meta.status = evaluatePoolKeyStatus(entry.meta);
-      return Response.json({
-        ok: true,
-        key: sanitizeMetaForClient(entry.meta),
-      });
+      return Response.json(
+        {
+          ok: true,
+          key: sanitizeMetaForClient(entry.meta),
+        },
+        { headers: NO_STORE_HEADERS },
+      );
+    }
+
+    if (action === 'remove_key') {
+      const keyId = String(body?.keyId || '').trim();
+      if (!keyId) {
+        return Response.json(
+          { ok: false, error: 'keyId is required.' },
+          { status: 400, headers: NO_STORE_HEADERS },
+        );
+      }
+      const entry = SERVER_KEY_VAULT.get(keyId);
+      if (!entry) {
+        return Response.json(
+          { ok: true, removed: false, keyId },
+          { status: 200, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const callerUserId = String(body?.callerUserId || '').trim();
+      const callerIsOwner = body?.callerIsOwner === true;
+      if (!canCallerMutateKey(entry, callerUserId, callerIsOwner)) {
+        return Response.json(
+          { ok: false, error: 'Forbidden: only the key owner or system Owner can remove this key.' },
+          { status: 403, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      SERVER_KEY_VAULT.delete(keyId);
+      return Response.json(
+        { ok: true, removed: true, keyId },
+        { status: 200, headers: NO_STORE_HEADERS },
+      );
     }
 
     if (action === 'proxy_chat') {
@@ -169,7 +268,21 @@ export async function POST(req: Request) {
       if (!entry) {
         return Response.json(
           { ok: false, error: 'Requested pool key is not registered in server vault.' },
-          { status: 404 },
+          { status: 404, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const callerUserId = String(body?.callerUserId || '').trim();
+      if (
+        entry.meta.targetUserId &&
+        entry.meta.targetUserId !== '*' &&
+        callerUserId &&
+        entry.meta.targetUserId !== callerUserId &&
+        entry.meta.ownerUserId !== callerUserId
+      ) {
+        return Response.json(
+          { ok: false, error: 'Forbidden: this shared pool key is scoped to a different User ID.' },
+          { status: 403, headers: NO_STORE_HEADERS },
         );
       }
 
@@ -178,7 +291,7 @@ export async function POST(req: Request) {
       if (jailbreakCheck.blocked) {
         return Response.json(
           { ok: false, error: `SECURITY_JAILBREAK_BLOCKED: ${jailbreakCheck.reason}` },
-          { status: 403 },
+          { status: 403, headers: NO_STORE_HEADERS },
         );
       }
 
@@ -198,7 +311,7 @@ export async function POST(req: Request) {
             error: clampResult.reason || 'Key quota or 50% Emergency Auto-Cutoff reached.',
             key: sanitizeMetaForClient(entry.meta),
           },
-          { status: 429 },
+          { status: 429, headers: NO_STORE_HEADERS },
         );
       }
 
@@ -208,36 +321,52 @@ export async function POST(req: Request) {
         openrouter: 'https://openrouter.ai/api/v1/chat/completions',
         nvidia: 'https://integrate.api.nvidia.com/v1/chat/completions',
       };
-      const rawTargetUrl = body?.customEndpoint || endpointMap[entry.meta.provider];
+      const rawTargetUrl = body?.customEndpoint
+        ? resolveOpenAIChatCompletionsUrl(String(body.customEndpoint))
+        : endpointMap[entry.meta.provider];
       if (!rawTargetUrl) {
         return Response.json(
           { ok: false, error: `Unsupported vault proxy provider: ${entry.meta.provider}` },
-          { status: 400 },
+          { status: 400, headers: NO_STORE_HEADERS },
         );
       }
 
-      const urlCheck = validateOutboundUrl(String(rawTargetUrl), { allowLocalLlmPorts: true });
+      if (body?.customEndpoint) {
+        const preCheck = validateOutboundUrl(String(body.customEndpoint), { allowLocalLlmPorts: false });
+        if (!preCheck.safe) {
+          return Response.json(
+            { ok: false, error: preCheck.reason || 'Blocked target endpoint URL.' },
+            { status: 400, headers: NO_STORE_HEADERS },
+          );
+        }
+      }
+
+      const urlCheck = validateOutboundUrl(String(rawTargetUrl), { allowLocalLlmPorts: false });
       if (!urlCheck.safe || !urlCheck.normalizedUrl) {
         return Response.json(
           { ok: false, error: urlCheck.reason || 'Blocked target endpoint URL.' },
-          { status: 400 },
+          { status: 400, headers: NO_STORE_HEADERS },
         );
       }
       const targetUrl = urlCheck.normalizedUrl;
 
-      const upstreamRes = await fetch(targetUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${entry.rawSecret}`,
+      const upstreamRes = await safeServerFetch(
+        targetUrl,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${entry.rawSecret}`,
+          },
+          body: JSON.stringify({
+            model: body?.model || entry.meta.model,
+            messages: body?.messages || [],
+            max_tokens: clampResult.clampedMaxTokens,
+            temperature: typeof body?.temperature === 'number' ? body.temperature : 0.3,
+          }),
         },
-        body: JSON.stringify({
-          model: body?.model || entry.meta.model,
-          messages: body?.messages || [],
-          max_tokens: clampResult.clampedMaxTokens,
-          temperature: typeof body?.temperature === 'number' ? body.temperature : 0.3,
-        }),
-      });
+        { allowLocalLlmPorts: false, maxRedirects: 2 },
+      );
 
       const upstreamJson = await upstreamRes.json();
       const completionText =
@@ -291,22 +420,28 @@ export async function POST(req: Request) {
         });
       }
 
-      return Response.json({
-        ok: upstreamRes.ok,
-        status: upstreamRes.status,
-        data: upstreamJson,
-        tokenUsage: usage,
-        clampedMaxTokens: clampResult.clampedMaxTokens,
-        key: sanitizeMetaForClient(entry.meta),
-        notifications: SERVER_NOTIFICATIONS.slice(0, 20),
-      });
+      return Response.json(
+        {
+          ok: upstreamRes.ok,
+          status: upstreamRes.status,
+          data: upstreamJson,
+          tokenUsage: usage,
+          clampedMaxTokens: clampResult.clampedMaxTokens,
+          key: sanitizeMetaForClient(entry.meta),
+          notifications: filterNotificationsForCaller(entry.meta.ownerUserId, false).slice(0, 20),
+        },
+        { headers: NO_STORE_HEADERS },
+      );
     }
 
-    return Response.json({ ok: false, error: `Unknown action: ${action}` }, { status: 400 });
+    return Response.json(
+      { ok: false, error: `Unknown action: ${action}` },
+      { status: 400, headers: NO_STORE_HEADERS },
+    );
   } catch (err: any) {
     return Response.json(
       { ok: false, error: err?.message || 'Vault proxy error' },
-      { status: 500 },
+      { status: 500, headers: NO_STORE_HEADERS },
     );
   }
 }

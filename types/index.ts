@@ -370,7 +370,20 @@ export const TOOL_REGISTRY: ToolRegistryItem[] = [
   { name: 'sub_agent', displayName: 'sub_agent', description: 'Delegates task to a specialized or user-created Sub-Agent template.', category: 'system', parameters: [{ name: 'role', type: 'string', description: 'Sub-Agent role or template name' }, { name: 'task', type: 'string', description: 'Task description' }], isBeta: false, defaultPermission: 'always' },
   { name: 'ask_user_question', displayName: 'ask_user_question', description: 'Opens a floating question window to ask the user clarifying questions (including Sub-Agent configuration questions) and relays answers back to Dev0.', category: 'planning', parameters: [{ name: 'questions', type: 'array', description: 'List of questions to ask the user' }, { name: 'is_sub_agent', type: 'boolean', description: 'Whether the question is for/from a Sub-Agent' }, { name: 'sub_agent_role', type: 'string', description: 'Sub-Agent role (developer, localizer, analyst, tester, researcher, critic)' }, { name: 'sub_agent_name', type: 'string', description: 'Suggested Sub-Agent name' }], isBeta: false, defaultPermission: 'always' },
   { name: 'create_yaml_skill', displayName: 'create_yaml_skill', description: 'Creates and validates a reusable YAML-frontmatter Skill/Rule file (.qoder/rules/<slug>.md or .agents/skills/<slug>.md) in the active project.', category: 'system', parameters: [{ name: 'name', type: 'string', description: 'Skill name' }, { name: 'description', type: 'string', description: 'Skill description' }, { name: 'trigger', type: 'string', description: 'always_on or manual' }, { name: 'instructions', type: 'string', description: 'Markdown instructions' }], isBeta: false, defaultPermission: 'always' },
+  { name: 'propose_agent_mode', displayName: 'propose_agent_mode', description: 'Proposes switching from Normal Chat Mode into Agent Mode when a task needs direct project file edits.', category: 'system', parameters: [{ name: 'reason', type: 'string', description: 'Why Agent Mode is recommended' }], isBeta: false, defaultPermission: 'always' },
+  { name: 'get_active_tools', displayName: 'get_active_tools', description: 'Lists all currently active tools and permissions for the active mode.', category: 'system', parameters: [], isBeta: false, defaultPermission: 'always' },
 ];
+
+export function formatModelDisplayLabel(name: string, id: string): string {
+  const cleanName = (name || '').trim();
+  const cleanId = (id || '').trim();
+  if (!cleanName) return cleanId;
+  if (!cleanId) return cleanName;
+  if (cleanName.toLowerCase().includes(cleanId.toLowerCase())) {
+    return cleanName;
+  }
+  return `${cleanName} (${cleanId})`;
+}
 
 export const TOOL_CATEGORIES: { id: string; label: string; icon: string }[] = [
   { id: 'filesystem', label: 'Filesystem', icon: '📁' },

@@ -13,6 +13,7 @@ import {
   TOOL_REGISTRY,
   isLearningTool,
   isLearningEnabled,
+  isChatModeOnlyTool,
 } from '@/types';
 import {
   callAI,
@@ -29,12 +30,20 @@ import {
   compressAndSanitizeMessagesForAPI,
 } from '@/utils/chat-compression';
 import { performWebSearch, performWebFetch } from '@/utils/web-tools';
-import { buildSynapseGraph, localizeCodeSubgraph } from '@/utils/synapse-graph';
+import { buildSynapseGraph, buildMemoryOnlySynapseGraph, localizeCodeSubgraph } from '@/utils/synapse-graph';
 import {
   discoverYamlSkills,
   buildActiveSkillsPromptBlock,
   isFileAllowedForSubAgent,
+  createAndValidateYamlSkillFile,
 } from '@/utils/skill-loader';
+import {
+  createRestorePoint,
+  listRestorePoints,
+  findRestorePoint,
+  formatGitStatusReport,
+} from '@/utils/git-restore';
+import { readOtherChatMessages } from '@/utils/cross-chat-reader';
 import {
   normalizeSubAgentSlug,
   buildSubAgentWorkspaceFiles,
@@ -103,6 +112,8 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
     addTodo,
     updateTodoItem,
     addMemo,
+    updateMemo,
+    deleteMemo,
     agentMd,
     setAgentMd,
     soulMd,
@@ -117,19 +128,29 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
     customSubAgents,
     saveSubAgentTemplate,
     skillEnabledOverrides,
+    skillTriggerOverrides,
+    uploadedSkillFiles,
+    addUploadedSkills,
+    freePoolState,
     subAgentWorkflow,
     updateSubAgentWorkflow,
     addSubAgentCronJob,
   } = useApp();
   const {
     currentProject,
+    restoreProjectFiles,
     getFileContent, updateFileContent, createFile, deleteFile, renameFile,
     createDirectory, searchFilesInProject, getProjectTree, listDirectory, getFileInfo,
   } = useProject();
 
   const discoveredSkills = useMemo(() => {
-    return discoverYamlSkills(currentProject?.files || [], skillEnabledOverrides);
-  }, [currentProject?.files, skillEnabledOverrides]);
+    return discoverYamlSkills(
+      currentProject?.files || [],
+      skillEnabledOverrides,
+      uploadedSkillFiles,
+      skillTriggerOverrides,
+    );
+  }, [currentProject?.files, skillEnabledOverrides, uploadedSkillFiles, skillTriggerOverrides]);
 
   const activePlan = plans.find(p => p.id === activePlanId) ?? null;
 
@@ -199,25 +220,46 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
   const executeTool = useCallback(async (name: string, args: Record<string, any>): Promise<{ result: string; fileAction?: { type: 'created' | 'modified' | 'deleted'; path: string } }> => {
     console.log('[Agent] Executing tool:', name, JSON.stringify(args || {}).slice(0, 200));
 
+    // Enforce mutual-exclusive tool isolation: Chat-only tools are blocked in Agent Mode
+    if (isChatModeOnlyTool(name)) {
+      return {
+        result: `ERROR: Tool "${name}" is exclusive to Normal Chat Mode and is disabled during Agent Mode execution.`,
+      };
+    }
+
     // Layer 3 Guard: Strictly block execution of any Learn/Memo tools when disabled
     if (isLearningTool(name) && !isLearningEnabled(settings)) {
       console.log('[Agent] Blocked disabled learning tool execution:', name);
       return { result: 'ERROR: Unknown tool "' + name + '". Learning and memory tools are disabled in settings.' };
     }
 
-    if (
-      name !== 'think' &&
-      name !== 'task_complete' &&
-      name !== 'finish_task' &&
-      name !== 'create_cron_job' &&
-      name !== 'sleep_agent' &&
-      name !== 'inspect_subagent_workspace' &&
-      name !== 'verify_file' &&
-      name !== 'get_active_tools' &&
-      name !== 'ask_user_question' &&
-      name !== 'ask_question' &&
-      name !== 'ask_clarification'
-    ) {
+    const bypassAgentPermTools = new Set([
+      'think',
+      'task_complete',
+      'finish_task',
+      'create_cron_job',
+      'sleep_agent',
+      'inspect_subagent_workspace',
+      'verify_file',
+      'get_active_tools',
+      'localize_code_graph',
+      'ask_user_question',
+      'ask_question',
+      'ask_clarification',
+      'create_yaml_skill',
+      'read_other_chat_messages',
+      'memory_search',
+      'memory_update',
+      'memory_delete',
+      'memory_graph_query',
+      'git_status',
+      'git_create_restore_point',
+      'git_list_restore_points',
+      'git_restore_point',
+      'propose_agent_mode',
+    ]);
+
+    if (!bypassAgentPermTools.has(name)) {
       const permCheck = await checkAgentToolPermission(name, args);
       if (!permCheck.allowed) {
         if (permCheck.reason === 'TOOL_HIDDEN') {
@@ -582,7 +624,7 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
           const t0 = Date.now();
           const subResp = await callAI(
             resolvedAuth.provider,
-            resolvedAuth.apiKey || 'rork_builtin',
+            resolvedAuth.apiKey || (resolvedAuth.provider === 'rork' ? 'rork_builtin' : ''),
             resolvedAuth.model,
             [{ id: genId(), role: 'user', content: taskDesc, timestamp: Date.now() }],
             [],
@@ -604,6 +646,215 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
             result: `[Sub-Agent ${matchedTemplate?.name || roleOrId} (.agents/${agentSlug}/)]:\n${subResp.content || 'Completed.'}`,
           });
         }
+        case 'create_yaml_skill': {
+          const created = createAndValidateYamlSkillFile({
+            name: String(args?.name || '').trim(),
+            description: String(args?.description || '').trim(),
+            trigger: args?.trigger ? String(args.trigger) : 'always_on',
+            alwaysApply: args?.alwaysApply !== undefined ? Boolean(args.alwaysApply) : true,
+            instructions: String(args?.instructions || '').trim(),
+            targetPath: args?.target_path ? String(args.target_path) : undefined,
+          });
+          if (!created.valid) {
+            return { result: `ERROR creating YAML skill: ${created.error}` };
+          }
+          if (currentProject) {
+            const existing = getFileContent(created.path);
+            if (existing !== null) {
+              updateFileContent(created.path, created.content);
+            } else {
+              createFile(created.path, created.content);
+            }
+          } else {
+            addUploadedSkills([
+              {
+                path: created.path,
+                content: created.content,
+                uploadedAt: Date.now(),
+              },
+            ]);
+          }
+          return wrapResult({
+            result:
+              `YAML Skill Created & Validated!\n` +
+              `- Path: \`${created.skill?.displaySource || created.path}\`\n` +
+              `- Name: ${created.skill?.name}\n` +
+              `- Trigger: \`${created.skill?.trigger}\` (alwaysApply: ${created.skill?.alwaysApply})`,
+          });
+        }
+        case 'read_other_chat_messages': {
+          const out = await readOtherChatMessages({
+            sessionId: args?.session_id ? String(args.session_id) : undefined,
+            query: args?.query ? String(args.query) : undefined,
+            maxSnippets: Number(args?.max_snippets) || 5,
+          });
+          return wrapResult({ result: out });
+        }
+        case 'memory_search': {
+          const query = String(args?.query || '').trim().toLowerCase();
+          if (memos.length === 0) {
+            return { result: 'Memory Graph is currently empty (0 stored memories).' };
+          }
+          const terms = query.split(/\s+/).filter(Boolean);
+          const matched =
+            terms.length === 0
+              ? memos
+              : memos.filter((m) =>
+                  terms.some((t) => m.content.toLowerCase().includes(t) || m.id.toLowerCase().includes(t)),
+                );
+          if (matched.length === 0) {
+            return wrapResult({
+              result: `No memories matched query "${args?.query}". Total memories in graph: ${memos.length}.`,
+            });
+          }
+          return wrapResult({
+            result:
+              `### Memory Graph Search Results (${matched.length} / ${memos.length})\n` +
+              matched
+                .map(
+                  (m) =>
+                    `- **ID:** \`${m.id}\` (${new Date(m.createdAt).toISOString().slice(0, 10)}): ${m.content}`,
+                )
+                .join('\n'),
+          });
+        }
+        case 'memory_update': {
+          const content = String(args?.content || '').trim();
+          if (!content) {
+            return { result: 'ERROR: memory_update requires non-empty "content".' };
+          }
+          const existingId = args?.id ? String(args.id).trim() : '';
+          if (existingId && memos.some((m) => m.id === existingId)) {
+            updateMemo(existingId, content);
+            return wrapResult({
+              result: `Memory node "${existingId}" updated in the Synapse Memory Graph.`,
+            });
+          }
+          const newId = addMemo(content);
+          return wrapResult({
+            result: `New memory node "${newId}" added to the Synapse Memory Graph.`,
+          });
+        }
+        case 'memory_delete': {
+          const targetId = String(args?.id || '').trim();
+          if (!targetId) {
+            return { result: 'ERROR: memory_delete requires a memory "id".' };
+          }
+          if (!memos.some((m) => m.id === targetId)) {
+            return { result: `Memory node "${targetId}" was not found.` };
+          }
+          deleteMemo(targetId);
+          return { result: `Memory node "${targetId}" deleted from the Synapse Memory Graph.` };
+        }
+        case 'memory_graph_query': {
+          const graph = buildMemoryOnlySynapseGraph({
+            memos,
+            projectName: currentProject?.name,
+          });
+          const query = String(args?.query || '').trim();
+          if (query) {
+            const loc = localizeCodeSubgraph(graph, query, 10);
+            return wrapResult({
+              result:
+                `### Standalone Synapse Memory Graph (${graph.stats.totalMemories} memories, ${graph.edges.length} connections)\n\n` +
+                loc.summaryMarkdown,
+            });
+          }
+          return wrapResult({
+            result:
+              `### Standalone Synapse Memory Graph Summary\n` +
+              `- Total Memories: ${graph.stats.totalMemories}\n` +
+              `- Total Nodes: ${graph.nodes.length}\n` +
+              `- Synapse Edges: ${graph.edges.length}\n` +
+              (memos.length > 0
+                ? `\n#### Memory Nodes:\n` + memos.map((m) => `- \`${m.id}\`: ${m.content}`).join('\n')
+                : '\n(No memories stored yet — use memory_update to add nodes.)'),
+          });
+        }
+        case 'git_status': {
+          if (!currentProject) {
+            return { result: 'ERROR: No active project open for Git status.' };
+          }
+          const points = await listRestorePoints(currentProject.id);
+          const report = formatGitStatusReport(currentProject.files, points[0] || null);
+          return wrapResult({ result: report });
+        }
+        case 'git_create_restore_point': {
+          if (!currentProject) {
+            return { result: 'ERROR: No active project open to create a restore point.' };
+          }
+          const label = String(args?.label || 'Agent checkpoint before changes').trim();
+          const rp = await createRestorePoint({
+            projectId: currentProject.id,
+            label,
+            filesTree: currentProject.files,
+            author: 'ai',
+            userId: freePoolState.currentUserId,
+          });
+          return wrapResult({
+            result:
+              `Git Restore Point Created!\n` +
+              `- ID: ${rp.id}\n` +
+              `- Commit Hash: ${rp.commitHash}\n` +
+              `- Label: ${rp.label}\n` +
+              `- Files Captured: ${rp.fileCount} (${rp.totalBytes} bytes)\n` +
+              `- Diff vs Previous: +${rp.diffSummary.added.length} ~${rp.diffSummary.modified.length} -${rp.diffSummary.deleted.length}`,
+          });
+        }
+        case 'git_list_restore_points': {
+          if (!currentProject) {
+            return { result: 'ERROR: No active project open.' };
+          }
+          const points = await listRestorePoints(currentProject.id);
+          if (points.length === 0) {
+            return { result: 'No Git restore points created for this project yet.' };
+          }
+          return wrapResult({
+            result:
+              `### Project Git Restore Points (${points.length})\n` +
+              points
+                .map(
+                  (p, idx) =>
+                    `${idx + 1}. **${p.label}** — ID: \`${p.id}\` | Commit: \`${p.commitHash}\` | Author: ${p.author} | Files: ${p.fileCount} | ${new Date(p.timestamp).toLocaleString()}`,
+                )
+                .join('\n'),
+          });
+        }
+        case 'git_restore_point': {
+          if (!currentProject) {
+            return { result: 'ERROR: No active project open to restore.' };
+          }
+          const rpId = String(args?.restore_point_id || '').trim();
+          if (!rpId) {
+            return { result: 'ERROR: restore_point_id is required.' };
+          }
+          const targetPoint = await findRestorePoint(currentProject.id, rpId);
+          if (!targetPoint) {
+            return {
+              result: `ERROR: Restore point "${rpId}" not found. Call git_list_restore_points first.`,
+            };
+          }
+          await createRestorePoint({
+            projectId: currentProject.id,
+            label: `Auto-backup before rollback to ${targetPoint.commitHash}`,
+            filesTree: currentProject.files,
+            author: 'auto',
+            userId: freePoolState.currentUserId,
+          });
+          restoreProjectFiles(targetPoint.filesTree);
+          return wrapResult({
+            result:
+              `Project successfully rolled back to restore point "${targetPoint.label}" (\`${targetPoint.commitHash}\`, ID: \`${targetPoint.id}\`).\n` +
+              `Restored ${targetPoint.fileCount} files.`,
+          });
+        }
+        case 'propose_agent_mode': {
+          return {
+            result:
+              'Already operating in Agent Mode. Proceed directly with project file tools: ' +
+              (args?.reason || ''),
+          };
+        }
         default:
           return { result: 'ERROR: Unknown tool "' + name + '".' };
       }
@@ -611,7 +862,7 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
       console.log('[Agent] Tool error:', name, e);
       return { result: 'ERROR in ' + name + ': ' + (e?.message || 'Unknown error') };
     }
-  }, [settings, currentProject, discoveredSkills, customSubAgents, saveSubAgentTemplate, subAgentWorkflow, updateSubAgentWorkflow, addSubAgentCronJob, resolveEffectiveProviderAndKey, recordPoolTokenUsage, getFallbackSettings, getFileContent, updateFileContent, createFile, deleteFile, renameFile, createDirectory, searchFilesInProject, getProjectTree, listDirectory, getFileInfo, addTodo, updateTodoItem, addMemo, memos, checkAgentToolPermission, getToolPermission, agentMd, soulMd, identityMd, userMd, memoryMd, setAgentMd, setSoulMd, setIdentityMd, setUserMd, setMemoryMd]);
+  }, [settings, currentProject, discoveredSkills, customSubAgents, saveSubAgentTemplate, subAgentWorkflow, updateSubAgentWorkflow, addSubAgentCronJob, resolveEffectiveProviderAndKey, recordPoolTokenUsage, getFallbackSettings, restoreProjectFiles, getFileContent, updateFileContent, createFile, deleteFile, renameFile, createDirectory, searchFilesInProject, getProjectTree, listDirectory, getFileInfo, addTodo, updateTodoItem, addMemo, updateMemo, deleteMemo, addUploadedSkills, freePoolState.currentUserId, memos, checkAgentToolPermission, getToolPermission, agentMd, soulMd, identityMd, userMd, memoryMd, setAgentMd, setSoulMd, setIdentityMd, setUserMd, setMemoryMd]);
 
   const createPlan = useCallback(async (
     userRequest: string,
@@ -666,7 +917,7 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
         try {
           const questionsResponse = await callAI(
             effectiveProvider,
-            apiKey || 'rork_builtin',
+            apiKey || (effectiveProvider === 'rork' ? 'rork_builtin' : ''),
             safeModel,
             questionMessages,
             [],
@@ -734,7 +985,7 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
 
       const response = await callAI(
         effectiveProvider,
-        apiKey || 'rork_builtin',
+        apiKey || (effectiveProvider === 'rork' ? 'rork_builtin' : ''),
         safeModel,
         planMsg,
         [],
@@ -856,7 +1107,8 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
     const resolvedAuth = resolveEffectiveProviderAndKey();
     const effectiveProvider: AIProviderType = resolvedAuth.provider || (settings.selectedProvider as AIProviderType) || 'rork';
     const safeModel = resolveDefaultModel(effectiveProvider, resolvedAuth.model || settings.selectedModel);
-    const resolvedApiKey = resolvedAuth.apiKey || getApiKey() || 'rork_builtin';
+    const resolvedApiKey =
+      resolvedAuth.apiKey || getApiKey() || (effectiveProvider === 'rork' ? 'rork_builtin' : '');
 
     if (task.taskType === 'web_search') {
       updateTaskInPlan(planId, task.id, t => ({ ...t, status: 'running', startedAt: Date.now() }));
@@ -929,7 +1181,7 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
             const { result: rawResult } = await executeTool(tc.name, tc.arguments);
             const result = truncateToolResult(rawResult, MAX_TOOL_RESULT_LENGTH);
             tc.result = result;
-            tc.status = result.startsWith('FEHLER') ? 'error' : 'completed';
+            tc.status = result.startsWith('FEHLER') || result.startsWith('ERROR') ? 'error' : 'completed';
             messages = [...messages, { id: genId(), role: 'tool', content: result, toolCallId: tc.id, toolName: tc.name, timestamp: Date.now() }];
           }
 
@@ -956,7 +1208,7 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
     if (task.taskType === 'thinking' || task.taskType === 'brainstorm') {
       updateTaskInPlan(planId, task.id, t => ({ ...t, status: 'running', startedAt: Date.now() }));
 
-      const apiKey = getApiKey() || 'rork_builtin';
+      const apiKey = resolvedApiKey;
 
       try {
         const baseThinkPrompt = task.taskType === 'thinking'
@@ -1031,6 +1283,7 @@ Investigate all options thoroughly.`;
     );
 
     const filteredBaseTools = TOOL_DEFINITIONS.filter(t => {
+      if (isChatModeOnlyTool(t.name)) return false;
       if (isLearningTool(t.name) && !activeLearning) return false;
       if (!settings.yoloMode) {
         if (t.name === 'web_search' && !settings.betaWebSearch) return false;
@@ -1104,6 +1357,8 @@ Investigate all options thoroughly.`;
     let iterations = 0;
     const maxIterations = 20;
     let taskDone = false;
+    let consecutiveApiErrors = 0;
+    let lastApiErrorMessage = '';
 
     const fallbackSettings = settings.autoFallback ? getFallbackSettings() : undefined;
 
@@ -1123,6 +1378,7 @@ Investigate all options thoroughly.`;
           settings.customEndpoint || undefined,
           fallbackSettings,
         );
+        consecutiveApiErrors = 0;
         if (response.tokenUsage) {
           recordPoolTokenUsage(
             response.tokenUsage,
@@ -1234,27 +1490,35 @@ Investigate all options thoroughly.`;
           filesDeleted: [...filesDeleted],
         }));
       } catch (e: any) {
+        consecutiveApiErrors++;
+        lastApiErrorMessage = e?.message || 'Unknown error';
         console.log('[Agent] Sub-agent iteration error:', e);
         const errorMsg: ChatMessage = {
-          id: genId(), role: 'assistant', content: 'Error: ' + (e?.message || 'Unknown'), timestamp: Date.now(),
+          id: genId(), role: 'assistant', content: 'Error: ' + lastApiErrorMessage, timestamp: Date.now(),
         };
         messages = [...messages, errorMsg];
         updateTaskInPlan(planId, task.id, t => ({ ...t, subAgentMessages: [...messages] }));
-        if (iterations >= 3) break;
+        if (consecutiveApiErrors >= 3 || iterations >= 3) break;
       }
     }
 
-    const hasToolErrors = messages.some(m => m.role === 'tool' && m.content?.startsWith('FEHLER'));
+    const hasToolErrors = messages.some(
+      m => m.role === 'tool' && (m.content?.startsWith('FEHLER') || m.content?.startsWith('ERROR')),
+    );
     const hasFileOutputs = filesCreated.length > 0 || filesModified.length > 0;
+    const failedByApiErrors = consecutiveApiErrors > 0 && !taskDone && !hasFileOutputs;
     const finalStatus: AgentTaskStatus = abortRef.current ? 'cancelled'
       : taskDone ? 'completed'
+      : failedByApiErrors ? 'error'
       : iterations >= maxIterations ? (hasFileOutputs ? 'completed' : 'error')
       : 'completed';
     const lastAssistant = [...messages].reverse().find(m => m.role === 'assistant');
 
     let errorDetail: string | undefined;
     if (finalStatus === 'error') {
-      errorDetail = 'Maximum iterations reached.';
+      errorDetail = failedByApiErrors && lastApiErrorMessage
+        ? lastApiErrorMessage
+        : 'Maximum iterations reached.';
       if (hasToolErrors) {
         const failedTools = messages.filter(m => m.role === 'tool' && (m.content?.startsWith('FEHLER') || m.content?.startsWith('ERROR'))).map(m => m.toolName).filter(Boolean);
         errorDetail += ' Failed tools: ' + [...new Set(failedTools)].join(', ');
@@ -1441,10 +1705,11 @@ Investigate all options thoroughly.`;
 
           const criticResult = finishedCriticTask?.thinkingContent || finishedCriticTask?.result || '';
           const scoreMatch = criticResult.match(/(?:(?:Score|Rating):?\s*)?(10|10\.0|[0-9](?:\.[0-9]+)?)\s*(?:\/|out of)\s*10/i);
-          let score = 0;
-          if (scoreMatch && scoreMatch[1]) {
-            score = parseFloat(scoreMatch[1]);
+          if (!scoreMatch || finishedCriticTask?.result === 'Reasoning completed (offline).') {
+            criticPassed = true;
+            break;
           }
+          const score = parseFloat(scoreMatch[1]);
 
           if (score >= 8.5) {
             criticPassed = true;
@@ -1507,9 +1772,12 @@ Investigate all options thoroughly.`;
 
       let finalResponse = '';
       try {
-        const apiKey = getApiKey() || 'rork_builtin';
-        const effectiveProvider: AIProviderType = (settings.selectedProvider as AIProviderType) || 'rork';
-        const safeModel = resolveDefaultModel(effectiveProvider, settings.selectedModel);
+        const summaryAuth = resolveEffectiveProviderAndKey();
+        const effectiveProvider: AIProviderType =
+          (summaryAuth.provider as AIProviderType) || (settings.selectedProvider as AIProviderType) || 'rork';
+        const apiKey =
+          summaryAuth.apiKey || getApiKey() || (effectiveProvider === 'rork' ? 'rork_builtin' : '');
+        const safeModel = resolveDefaultModel(effectiveProvider, summaryAuth.model || settings.selectedModel);
         const summaryContext = buildFinalSummaryContext(currentPlan.userRequest, pTasks, allCreated, allModified, allDeleted, hasRealErrors);
         const fallbackSettings = settings.autoFallback ? getFallbackSettings() : undefined;
         const aiResponse = await generateFinalResponse(
@@ -1576,7 +1844,7 @@ Investigate all options thoroughly.`;
     } finally {
       setIsExecuting(false);
     }
-  }, [updatePlan, updateTaskInPlan, executeSubAgent, addTaskToPlan, getApiKey, settings, getFallbackSettings, extractUserInfoIfEnabled]);
+  }, [updatePlan, updateTaskInPlan, executeSubAgent, addTaskToPlan, getApiKey, resolveEffectiveProviderAndKey, settings, getFallbackSettings, extractUserInfoIfEnabled]);
 
   const stopExecution = useCallback(() => {
     abortRef.current = true;

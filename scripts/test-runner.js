@@ -129,6 +129,10 @@ const createMatchers = (actual, isNot = false) => ({
     const pass = actual?.length === len;
     if (isNot ? pass : !pass) throw new Error(`Expected length ${len} but got ${actual?.length}`);
   },
+  toMatch: (regex) => {
+    const pass = typeof actual === 'string' && regex.test(actual);
+    if (isNot ? pass : !pass) throw new Error(`Expected ${JSON.stringify(actual)} ${isNot ? 'not to match' : 'to match'} ${regex}`);
+  },
 });
 
 global.expect = (actual) => ({
@@ -179,6 +183,12 @@ require('../__tests__/utils/firebase-config-secret-safety.test.ts');
 
 // 10. Load Security Hardening (SSRF, Owner Governance & Firestore Rules Invariants) test
 require('../__tests__/utils/security-ssrf-and-owner.test.ts');
+
+// 11. Load Endpoint URL Normalization, CORS-Safe Proxy SSRF Guard, Tool Registry Parity & UI Labels test
+require('../__tests__/utils/endpoint-and-tools-audit.test.ts');
+
+// 12. Load Full-System Security, All 9 API Routes, All 47 Tools Parity & Owner Governance test
+require('../__tests__/integration/full-system-security-and-parity.test.ts');
 
 (async () => {
   for (const item of testQueue) {
