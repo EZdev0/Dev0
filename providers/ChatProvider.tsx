@@ -68,6 +68,9 @@ import {
   findRestorePoint,
   formatGitStatusReport,
 } from '@/utils/git-restore';
+import { isWafChallengeError, WafChallengeDescriptor } from '@/utils/waf-session';
+import { resolveProviderProfile } from '@/utils/provider-registry';
+import { isLocalEndpointUrl } from '@/utils/url-safety';
 import { useApp } from '@/providers/AppProvider';
 import { useProject } from '@/providers/ProjectProvider';
 
@@ -90,6 +93,12 @@ export const [ChatProvider, useChat] = createContextHook(() => {
   const [isChatAgentMode, setIsChatAgentMode] = useState<boolean>(false);
   const [subAgentTranscripts, setSubAgentTranscripts] = useState<Record<string, ChatMessage[]>>({});
   const [viewingSubAgentSlug, setViewingSubAgentSlug] = useState<string | null>(null);
+  const [pendingWafChallenge, setPendingWafChallenge] = useState<{
+    challenge: WafChallengeDescriptor;
+    retryText: string;
+    retryFiles: string[];
+    forceAgentMode?: boolean;
+  } | null>(null);
 
   const pendingQuestionResolverRef = useRef<((relayText: string) => void) | null>(null);
   const abortRef = useRef<boolean>(false);
@@ -105,6 +114,7 @@ export const [ChatProvider, useChat] = createContextHook(() => {
   const {
     triggerSponsorInteraction,
     settings,
+    updateSettings,
     getApiKey,
     resolveEffectiveProviderAndKey,
     recordPoolTokenUsage,
@@ -1553,7 +1563,15 @@ export const [ChatProvider, useChat] = createContextHook(() => {
         const apiKey = resolvedAuth.apiKey;
         const safeModel = resolveDefaultModel(effectiveProvider, resolvedAuth.model);
 
-        if (!apiKey && effectiveProvider !== 'rork' && effectiveProvider !== 'custom') {
+        const activeProfile = resolveProviderProfile(settings, effectiveProvider);
+        const keyOptional =
+          effectiveProvider === 'rork' ||
+          effectiveProvider === 'custom' ||
+          effectiveProvider === 'ollama' ||
+          activeProfile?.authType === 'none' ||
+          Boolean(activeProfile?.baseUrl && isLocalEndpointUrl(activeProfile.baseUrl));
+
+        if (!apiKey && !keyOptional) {
           throw new Error(
             'No API key configured. Open "AI for Free" in Settings or select "Studio AI ★ Free".',
           );
@@ -1835,21 +1853,47 @@ export const [ChatProvider, useChat] = createContextHook(() => {
         }
       } catch (e: any) {
         console.log('[Chat] Error:', e);
-        setManualMessages((prev) => {
-          const cleaned = prev.filter((m) => !m.id.startsWith('thinking_'));
-          const next = [
-            ...cleaned,
-            {
-              id: genId(),
-              role: 'assistant' as const,
-              content: '❌ ' + (e?.message || 'Unknown error'),
-              timestamp: Date.now(),
-            },
-          ];
-          manualMessagesRef.current = next;
-          return next;
-        });
-        setError(e?.message || 'Error');
+        if (isWafChallengeError(e)) {
+          setPendingWafChallenge({
+            challenge: e.challenge,
+            retryText: userText,
+            retryFiles: attachedFiles,
+            forceAgentMode,
+          });
+          setManualMessages((prev) => {
+            const cleaned = prev.filter((m) => !m.id.startsWith('thinking_'));
+            const next = [
+              ...cleaned,
+              {
+                id: genId(),
+                role: 'assistant' as const,
+                content:
+                  `⚠️ **Provider Verification Required (${e.challenge.vendor})**\n\n` +
+                  `The gateway at \`${e.challenge.hostname || e.challenge.targetUrl}\` returned a firewall/captcha check instead of JSON. Complete verification in the popup to retry automatically.`,
+                timestamp: Date.now(),
+              },
+            ];
+            manualMessagesRef.current = next;
+            return next;
+          });
+          setError(e.message);
+        } else {
+          setManualMessages((prev) => {
+            const cleaned = prev.filter((m) => !m.id.startsWith('thinking_'));
+            const next = [
+              ...cleaned,
+              {
+                id: genId(),
+                role: 'assistant' as const,
+                content: '❌ ' + (e?.message || 'Unknown error'),
+                timestamp: Date.now(),
+              },
+            ];
+            manualMessagesRef.current = next;
+            return next;
+          });
+          setError(e?.message || 'Error');
+        }
       } finally {
         setManualLoading(false);
         setIsThinking(false);
@@ -2157,6 +2201,31 @@ export const [ChatProvider, useChat] = createContextHook(() => {
     sendMessage(SKIP_QUESTIONS_INSTRUCTION);
   }, [pendingSubAgentQuestion, submitSubAgentQuestionResponse, sendMessage]);
 
+  const dismissWafChallenge = useCallback(() => {
+    setPendingWafChallenge(null);
+  }, []);
+
+  const retryPendingWafChallenge = useCallback(
+    async (options?: { useDirectBrowser?: boolean; alternateBaseUrl?: string }) => {
+      const pending = pendingWafChallenge;
+      if (!pending) return;
+      setPendingWafChallenge(null);
+      if (options?.alternateBaseUrl && options.alternateBaseUrl.trim()) {
+        const alt = options.alternateBaseUrl.trim();
+        if (settingsRef.current.selectedProvider === 'custom') {
+          updateSettings({ customEndpoint: alt });
+        } else if (Array.isArray(settingsRef.current.customProviders)) {
+          const nextCustom = settingsRef.current.customProviders.map((cp) =>
+            cp.id === settingsRef.current.selectedProvider ? { ...cp, baseUrl: alt } : cp,
+          );
+          updateSettings({ customProviders: nextCustom });
+        }
+      }
+      await sendMessage(pending.retryText, pending.retryFiles, pending.forceAgentMode);
+    },
+    [pendingWafChallenge, sendMessage, updateSettings],
+  );
+
   return {
     messages,
     isLoading,
@@ -2186,5 +2255,8 @@ export const [ChatProvider, useChat] = createContextHook(() => {
     viewingSubAgentSlug,
     setViewingSubAgentSlug,
     deleteSubAgentTemplate,
+    pendingWafChallenge,
+    dismissWafChallenge,
+    retryPendingWafChallenge,
   };
 });

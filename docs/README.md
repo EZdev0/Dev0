@@ -23,6 +23,7 @@ Welcome to the central documentation directory of **Dev0 (v1.9)**. All duplicate
 | **[SYSTEM_START.md](SYSTEM_START.md)** | **[SYSTEM_START.de.md](SYSTEM_START.de.md)** | **Startup, Docker Sandbox & Local LLM Guide:** Running Dev0 on Web (Port 3000), Android, iOS, Docker Sandboxes (`/api/sandbox`), Ollama (`11434`), and LM Studio (`1234`). |
 | **[AUDIT_REPORT.md](AUDIT_REPORT.md)** | **[AUDIT_REPORT.de.md](AUDIT_REPORT.de.md)** | **Security, Key Vault & Verification Audit (v1.9.1):** Hardened Firestore Rules, SSRF guards, secret-safe Firebase config, Server-only `/api/pool` vault, 40% warning / 50% Emergency Auto-Cutoff, and 108-test matrix. |
 | **[IMPLEMENTATION_REPORT.md](IMPLEMENTATION_REPORT.md)** | **[IMPLEMENTATION_REPORT.de.md](IMPLEMENTATION_REPORT.de.md)** | **Engineering Milestones (v1.0 → v1.9.1):** Dual Git Restore Points, PKZIP Chat Cards, WebAssembly HTML Preview, Security Hardening, and cross-platform safeguards. |
+| **[PROVIDER_DIAGNOSTICS_AND_CUSTOM_FORMATS.md](PROVIDER_DIAGNOSTICS_AND_CUSTOM_FORMATS.md)** | *(English Primary)* | **Dynamic Provider Registry, Multi-Protocol Engine & Interactive WAF / Captcha Verification:** Zero-hardcoding provider profiles, `models.dev` / LiteLLM / cURL import, Aliyun/Cloudflare Captcha verification flow, and downloadable diagnostic logs. |
 
 ---
 

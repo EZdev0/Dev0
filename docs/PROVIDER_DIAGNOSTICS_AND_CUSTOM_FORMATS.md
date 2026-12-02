@@ -1,108 +1,104 @@
-# Dev0 — AI Provider Diagnostics, Multi-Protocol Support & Custom Format Guide
+# Dev0 — Dynamic Provider Registry, Interactive WAF / Captcha Verification & Custom Formats
 
-This guide documents Dev0's universal multi-protocol AI provider engine, the **Advanced Live Diagnostics & Auto-Probe** inspector, **WAF / Captcha troubleshooting** (such as Aliyun WAF or Cloudflare HTML challenges), **downloadable diagnostic logs** (`.md` & `.json`), and the **Declarative Custom Format & Script Importer** (zero hardcoding, zero unsafe code execution).
-
----
-
-## 1. Supported Protocols & Providers (21 Built-In + Unlimited Custom)
-
-Dev0 supports **all major AI wire protocols** natively across both live model discovery (`/api/models`) and chat/tool execution (`/api/openai-proxy` + `utils/ai-service.ts`):
-
-| Protocol ID | Chat Endpoint Pattern | Models Discovery Endpoint | Auth Header | Example Providers |
-|---|---|---|---|---|
-| `auto` | Auto-detected from URL | Auto-probes `/v1/models`, `/models`, `/v1beta/models`, `/api/tags` | Auto-matched | Any Custom Endpoint |
-| `openai-chat` | `/v1/chat/completions` (Perplexity: `/chat/completions`) | `/v1/models` | `Authorization: Bearer <key>` | OpenAI, Groq, OpenRouter, DeepSeek, Mistral, xAI, Cerebras, Together, Fireworks, Perplexity, Hugging Face, Zhipu (GLM), Moonshot (Kimi), SiliconFlow, NVIDIA |
-| `openai-responses` | `/v1/responses` | `/v1/models` | `Authorization: Bearer <key>` | OpenAI Responses API & compatible relays |
-| `anthropic` | `/v1/messages` | `/v1/models` | `x-api-key` + `anthropic-version: 2023-06-01` | Anthropic Claude & Claude-compatible proxies |
-| `gemini` | `/v1beta/models/{model}:generateContent` | `/v1beta/models` | `x-goog-api-key` (never in URL query string) | Google Gemini API |
-| `cohere` | `/v2/chat` | `/v1/models` | `Authorization: Bearer <key>` | Cohere Command models |
-| `ollama` | `/api/chat` (auto-fallback to `/v1/chat/completions`) | `/api/tags` (auto-fallback to `/v1/models`) | Optional / None | Local Ollama (`http://localhost:11434`) & remote Ollama |
-| `custom-format` | User-defined `chatUrl` (supports `{{model}}`) | User-defined `modelsUrl` (or auto-probe) | `Bearer`, `x-api-key`, `x-goog-api-key`, custom header, or `None` | Any custom HTTP/JSON AI API |
-
-> **URL Normalization Guarantee:** Pasting a full URL such as `https://api.example.com/v1/models` or `https://api.example.com/v1/chat/completions` automatically resolves to the clean chat and model paths without ever producing duplicate `/v1/v1` segments.
+This guide documents Dev0's **zero-hardcoding Dynamic Provider Registry**, universal **multi-protocol AI adapter**, **Interactive WAF / Captcha Verification Flow** (for Aliyun WAF, Cloudflare, AWS WAF, and similar bot challenges), **Advanced Live Diagnostics & Auto-Probe**, and **AAA Mobile & Desktop UI Standards**.
 
 ---
 
-## 2. Advanced Diagnostics: URL Auto-Probe, Live Chat Test & Downloadable Logs
+## 1. Dynamic Provider Registry (Zero Hardcoding)
 
-Open **Settings → AI Provider → Advanced: Live Diagnostics, Auto-Probe & Custom Format**.
+Dev0 ships with starter presets for convenience, but **no provider is hardcoded as required or immutable**. Any AI provider or self-hosted gateway can be added, edited, duplicated, exported, deleted, or imported at runtime from **Settings → AI Provider → Add / Import Provider**.
 
-### 2.1 URL Auto-Probe (Fetch All Models Automatically)
-1. Paste **any** provider base URL or endpoint URL into **1. Paste Any Provider URL** and tap **Auto-Probe**.
-2. Dev0 probes candidate endpoints and auth styles through the CORS-safe `/api/models` proxy and automatically extracts models from any standard JSON array (`data`, `models`, `items`, `result`, top-level arrays, or a custom JSON dot-path).
-3. Every attempt is logged in **Model Discovery Probe Log** with:
-   - Exact HTTP status (`200`, `401`, `403`, `404`, `429`, `NET`)
-   - Protocol & Auth header used
-   - Latency in milliseconds (`ms`)
-   - Number of discovered models
-   - Exact error or WAF/HTML detection summary
-
-### 2.2 Live Chat Test vs. Direct Browser Test
-- **Test Live Chat:** Sends a real `"Reply with OK"` probe through Dev0's CORS-safe server proxy (`/api/openai-proxy` in `diagnosticMode`) and reports:
-  - Exact resolved `POST` URL, HTTP status, latency, protocol, and auth header label
-  - Extracted assistant reply (verified not to be an HTML/WAF challenge page)
-  - Redacted raw provider response and actionable fix hint
-- **Direct Browser Test:** Sends the probe directly from your browser IP. Use this if a provider's firewall (e.g. Aliyun WAF or Cloudflare) challenges cloud datacenter proxy IPs. If the provider allows browser CORS, the direct test succeeds; if not, Dev0 explicitly reports the CORS block.
-
-### 2.3 Downloadable Diagnostic Logs (`.md` & `.json`)
-Tap **Download Log (.md)**, **Download Log (.json)**, or **Copy Report (.md)** to export a complete, **secret-redacted** diagnostic log containing:
-- Active provider, model, protocol, and endpoint URL
-- Live chat test status, resolved URL, latency, WAF detection, and redacted response snippet
-- Full Markdown table of all model discovery probe attempts
-- Active Custom Format configuration (without raw API keys)
-
----
-
-## 3. Troubleshooting Common Provider Errors
-
-| Symptom / Status | Root Cause | Recommended Fix |
+### 1.1 Supported Import Sources
+| Source Format | How to Import | What Dev0 Extracts |
 |---|---|---|
-| **HTTP 200** with `<!doctype html>`, `aliyun_waf_aa`, `#aliyunCaptcha-sliding-slider`, or Cloudflare *"Just a moment..."* | **WAF / Bot Captcha Block:** The upstream relay (e.g. `agentrouter.org`) is behind Aliyun WAF or Cloudflare and challenges cloud server IPs with an HTML slider captcha instead of JSON. | Dev0 detects this automatically as `WAF / HTML BLOCKED` (never as a valid reply). Tap **Direct Browser Test** to check if your own IP works with CORS; if both server IP (WAF) and browser (CORS) are blocked by the host, switch to an API provider without datacenter captcha walls (e.g. OpenRouter, Groq, DeepSeek, Gemini, OpenAI, Anthropic). |
-| **HTTP 401 Unauthorized** | Missing/invalid API key or wrong auth header style. | Verify your API key or switch Auth Header (`Bearer` vs `x-api-key` vs `x-goog-api-key`) in Custom Format. |
-| **HTTP 403 Forbidden** | Account/region restriction, missing permission, or WAF block. | Check provider dashboard billing/permissions or try a different endpoint region. |
-| **HTTP 404 Not Found** | Provider does not expose `/v1/models` or uses a non-standard chat path. | Type your exact Model ID directly in the Model Picker (`Use "<model>"`) or define exact `Chat URL` / `Models URL` in Custom Format. |
-| **HTTP 400 (`max_tokens` / `temperature`)** | Reasoning models (`o1`, `o3`, `o4`, `gpt-5`) reject `max_tokens` and `temperature`. | Dev0 automatically uses `max_completion_tokens` for built-in OpenAI reasoning models; for custom relays, update `Request Body Template` in Custom Format. |
-| **Browser CORS Error** | External API lacks `Access-Control-Allow-Origin` for direct browser fetches. | All external requests route automatically through Dev0's server proxy (`/api/openai-proxy` & `/api/models`). Local LLMs (`localhost:11434`, `1234`, `8000`, `8080`) connect directly from the browser. |
+| **Dev0 JSON Profile / Bundle** | Paste JSON or upload `.json` | Full `DynamicProviderProfile` (name, protocol, base URL, alternate fallback URLs, auth header, extra headers, custom body/response paths, default models) |
+| **Open Catalog (`models.dev/api.json`)** | Paste JSON or upload catalog export | Provider ID, display name, API base URL, model list, docs URL |
+| **LiteLLM `model_list` JSON** | Paste JSON array or `{ "model_list": [...] }` | Groups models by `api_base`, infers protocol, creates clean provider profiles automatically |
+| **cURL / JavaScript / Python / Raw URL** | Paste snippet or upload `.sh` / `.js` / `.py` / `.txt` | Declaratively parses endpoint URL, HTTP method, auth header style, extra headers, model ID, and JSON request body template without executing code |
 
----
-
-## 4. Custom Format & Safe Script Importer (Zero Hardcoding)
-
-Open **Advanced → Custom Format & Script Loader** to connect **any** custom HTTP AI API without touching source code.
-
-### 4.1 Import from cURL, JavaScript, Python, or File Upload
-Paste any provider documentation snippet (or click **Load File** to upload `.json`, `.sh`, `.txt`, `.js`, `.py`):
-- **cURL:** `curl https://api.provider.com/v1/chat/completions -H "Authorization: Bearer $KEY" -d '{"model":"my-model","messages":[...]}'`
-- **JavaScript / TypeScript:** `fetch("https://...", { headers: {...}, body: JSON.stringify({...}) })` or `new OpenAI({ baseURL: "..." })`
-- **Python:** `requests.post("https://...", headers={...}, json={...})` or `OpenAI(base_url="...")`
-- **JSON Format File:** Direct `CustomProviderFormat` JSON object
-
-Click **Parse, Apply & Auto-Probe Models** — Dev0 safely extracts the URL, protocol, auth header style, extra headers, model ID, and templatized JSON request body (never executing arbitrary code).
-
-### 4.2 Declarative `CustomProviderFormat` JSON Schema
-
+### 1.2 `DynamicProviderProfile` JSON Schema
 ```json
 {
-  "enabled": true,
-  "name": "My Custom AI Gateway",
-  "chatUrl": "https://api.example.com/v1/chat/completions",
+  "id": "custom-my-gateway",
+  "name": "My AI Gateway",
+  "protocol": "openai-chat",
+  "baseUrl": "https://api.example.com/v1",
+  "alternateBaseUrls": ["https://backup.example.com/v1"],
   "modelsUrl": "https://api.example.com/v1/models",
-  "method": "POST",
   "authType": "bearer",
   "authHeaderName": "Authorization",
   "authPrefix": "Bearer ",
   "extraHeaders": {
     "X-Title": "Dev0"
   },
-  "requestBodyTemplate": "{\n  \"model\": \"{{model}}\",\n  \"messages\": \"{{messages}}\",\n  \"temperature\": \"{{temperature}}\",\n  \"max_tokens\": \"{{max_tokens}}\"\n}",
-  "responseTextPath": "choices.0.message.content",
-  "modelsResponsePath": "data",
-  "modelIdField": "id",
-  "modelNameField": "name"
+  "models": [
+    { "id": "my-model-1", "name": "My Model 1" }
+  ],
+  "isCustom": true
 }
 ```
 
-### 4.3 Supported Template Placeholders
+---
+
+## 2. Supported Wire Protocols (All Major APIs)
+
+Dev0 supports all major AI wire protocols across both live model discovery (`/api/models`) and chat/tool execution (`/api/openai-proxy` + `utils/ai-service.ts`):
+
+| Protocol ID | Chat Endpoint Pattern | Models Discovery Endpoint | Auth Header |
+|---|---|---|---|
+| `auto` | Auto-detected from URL | Auto-probes `/v1/models`, `/models`, `/v1beta/models`, `/api/tags` | Auto-matched |
+| `openai-chat` | `/v1/chat/completions` (Perplexity: `/chat/completions`) | `/v1/models` | `Authorization: Bearer <key>` |
+| `openai-responses` | `/v1/responses` | `/v1/models` | `Authorization: Bearer <key>` |
+| `anthropic` | `/v1/messages` | `/v1/models` | `x-api-key` + `anthropic-version: 2023-06-01` |
+| `gemini` | `/v1beta/models/{model}:generateContent` | `/v1beta/models` | `x-goog-api-key` (never in URL query string) |
+| `cohere` | `/v2/chat` | `/v1/models` | `Authorization: Bearer <key>` |
+| `ollama` | `/api/chat` (auto-fallback to `/v1/chat/completions`) | `/api/tags` (auto-fallback to `/v1/models`) | Optional / None |
+| `custom-format` | User-defined `chatUrl` (supports `{{model}}`) | User-defined `modelsUrl` (or auto-probe) | `Bearer`, `x-api-key`, `x-goog-api-key`, custom header, or `None` |
+
+> **URL Normalization Guarantee:** Pasting a full URL such as `https://api.example.com/v1/models` or `https://api.example.com/v1/chat/completions` resolves cleanly to both chat and models endpoints without producing duplicate `/v1/v1` segments.
+
+---
+
+## 3. Interactive WAF & Captcha Verification Flow
+
+Some third-party AI gateways sit behind bot-protection firewalls (such as **Aliyun WAF slider captchas** returning `HTTP 200` HTML with `aliyun_waf_aa` / `#aliyunCaptcha-sliding-slider`, **Cloudflare Turnstile / "Just a moment..."**, or **AWS WAF**).
+
+### 3.1 Automatic Interception
+Whenever `/api/models`, `/api/openai-proxy`, or a live Chat turn receives an HTML/WAF challenge instead of JSON:
+1. Dev0 **never** treats the HTML page as a valid model list or assistant reply.
+2. The proxy emits a structured `wafChallenge` descriptor (`providerHost`, `challengeUrl`, `vendor`, `summary`, `suggestedActions`, `alternateBaseUrls`).
+3. Dev0 presents the interactive **Security Verification Required** modal (`WafChallengeModal`) in Chat, Settings Model Discovery, and Advanced Diagnostics.
+
+### 3.2 Platform-Specific Verification
+- **Native iOS & Android (`react-native-webview`):**
+  - Renders the provider's verification challenge directly inside an embedded WebView.
+  - Once you complete the slider/captcha, Dev0 captures the host-scoped clearance cookie (`acw_sc__v2`, `cf_clearance`, `aws-waf-token`, etc.) into ephemeral in-memory storage and automatically retries your pending request.
+- **Web Browser (Iframe & CORS Safe):**
+  - Because browsers block cross-origin third-party cookies inside sandboxes, Dev0 provides a guided verification workflow:
+    1. **Alternate Gateway Retry** (one-tap switch if your provider profile defines `alternateBaseUrls`).
+    2. **Open Verification Page** (opens the host in a browser tab via `Linking.openURL` so you can complete the captcha).
+    3. **Direct Browser Retry** (retries from your own browser IP if the host permits CORS).
+    4. **Host-Scoped Clearance Cookie (Memory-Only):** Optionally paste the verification cookie (e.g. `acw_sc__v2=...` or `cf_clearance=...`) scoped strictly to that single host, then tap **Verify & Retry**.
+
+### 3.3 Ephemeral Security Guarantees for WAF Clearance
+- **Memory-Only & Auto-Expiring:** WAF clearance values are stored strictly in a JavaScript `Map` in memory with a **30-minute TTL**, never written to `localStorage`, `AsyncStorage`, `IndexedDB`, or Firestore, and cleared automatically on sign-out or via **Clear**.
+- **Strict Single-Host Scoping:** A clearance cookie stored for `api.host-a.example` is **never** sent to `host-b.example` or parent/sibling domains.
+- **Redirect Stripping & Header Hygiene:** `safeServerFetch` strips `Cookie` headers unconditionally on every redirect hop, rejects CR/LF or control characters, and scrubs all WAF tokens and `Cookie:` headers from every diagnostic log and `.md`/`.json` export.
+
+---
+
+## 4. Advanced Diagnostics: URL Auto-Probe, Live Tests & Downloadable Logs
+
+Open **Settings → AI Provider → Advanced: Live Diagnostics, Auto-Probe & Custom Format**.
+
+- **URL Auto-Probe:** Paste any endpoint URL and tap **Auto-Probe** to test candidate model endpoints and view a complete attempt table (HTTP status, protocol, auth label, latency in ms, model count, and WAF/error details).
+- **Live Chat Test & Direct Browser Test:** Verify a real `"Reply with OK"` completion through Dev0's server proxy or directly from the browser. If a WAF challenge is returned, tap **Solve Captcha / Verify & Retry** directly inside the diagnostics panel.
+- **Downloadable Logs (`.md` & `.json`):** Export secret-redacted diagnostic reports containing provider details, live chat probe results, model discovery tables, and custom format metadata.
+
+---
+
+## 5. Custom Format Template Placeholders
+
 | Placeholder | Substituted Value |
 |---|---|
 | `{{model}}` | Active Model ID (also supported in `chatUrl`, e.g. Gemini `:generateContent`) |
@@ -114,9 +110,8 @@ Click **Parse, Apply & Auto-Probe Models** — Dev0 safely extracts the URL, pro
 
 ---
 
-## 5. Security Guarantees
+## 6. Mobile & Desktop UI Standards
 
-- **Zero Arbitrary Code Execution:** Scripts (`cURL`, JS, Python) are parsed declaratively into JSON templates and dot-paths — `eval()` and `new Function()` are never used.
-- **Outbound Target Validation:** All proxy requests validate target hosts and redirect hops, blocking private networks, loopback addresses, cloud metadata endpoints, and non-HTTP(S) schemes.
-- **Strict Header & Path Hygiene:** Sensitive headers (`Cookie`, `Host`, `X-Forwarded-*`, etc.) and prototype keys (`__proto__`, `constructor`, `prototype`) are strictly rejected.
-- **Automatic Secret Redaction:** API keys and bearer tokens are scrubbed from all diagnostic UI previews and downloaded `.md` / `.json` logs, and all proxy responses carry `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+- **Zero Empty-State Overlap:** Projects empty state and Settings scroll cleanly with `SponsorBanner` inside the scrollable layout so content never collides on portrait mobile screens.
+- **100% Consistent English Copy:** All UI labels, banners, modals, and diagnostics use clean, consistent English.
+- **Accessible Touch Targets & Modals:** Primary interactive buttons enforce `>= 44px` touch height, toolbars scroll smoothly on a single horizontal row, and all modals enforce `maxHeight: '88%'` with internal `ScrollView` containers and hairline `1px` borders.

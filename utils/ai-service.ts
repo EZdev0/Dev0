@@ -1,13 +1,15 @@
-import { ChatMessage, ToolDefinition, AIProviderType, AIProtocolType, CustomProviderFormat, MemoEntry, TodoItem, AI_PROVIDERS, isLearningTool, isProjectFilesystemOrAgentOnlyTool, isChatModeOnlyTool } from '@/types';
+import { ChatMessage, ToolDefinition, AIProviderType, AIProtocolType, CustomProviderFormat, DynamicProviderProfile, MemoEntry, TodoItem, AI_PROVIDERS, isLearningTool, isProjectFilesystemOrAgentOnlyTool, isChatModeOnlyTool } from '@/types';
 import { MAX_TOOL_RESULT_LENGTH, truncateToolResult, compressAndSanitizeMessagesForAPI } from '@/utils/chat-compression';
 import { runSubAISearchAgent } from '@/utils/web-tools';
 import { extractActualTokenUsage, TokenUsageRecord, inspectPromptForKeyJailbreak } from '@/utils/free-ai-pool';
 import {
+  detectHtmlOrWafChallenge,
   extractTextFromCustomResponse,
   isAllowedCustomHeaderName,
   renderCustomRequestBody,
   sanitizeExtraHeaders,
 } from '@/utils/custom-adapter';
+import { profileToCustomFormat } from '@/utils/provider-registry';
 import {
   detectEndpointProtocol,
   isLocalEndpointUrl,
@@ -15,6 +17,59 @@ import {
   resolveOpenAIChatCompletionsUrl,
   resolveProviderChatUrl,
 } from '@/utils/url-safety';
+import {
+  buildWafChallengeDescriptor,
+  getWafClearanceForUrl,
+  isWafChallengeError,
+  WafChallengeError,
+} from '@/utils/waf-session';
+
+function throwIfWafChallengeError(
+  status: number,
+  responseText: string,
+  targetUrl: string,
+  alternateBaseUrls?: string[],
+): void {
+  const trimmed = String(responseText || '').trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed?.error?.code === 'WAF_CHALLENGE_BLOCKED') {
+        const desc =
+          parsed.error.wafChallenge && typeof parsed.error.wafChallenge === 'object'
+            ? {
+                ...parsed.error.wafChallenge,
+                suggestedAlternateUrls:
+                  parsed.error.wafChallenge.suggestedAlternateUrls?.length > 0
+                    ? parsed.error.wafChallenge.suggestedAlternateUrls
+                    : alternateBaseUrls || [],
+              }
+            : buildWafChallengeDescriptor({
+                targetUrl,
+                vendor: parsed.error.vendor,
+                message: parsed.error.message,
+                alternateBaseUrls,
+              });
+        throw new WafChallengeError(desc, parsed.error.message);
+      }
+    } catch (e) {
+      if (isWafChallengeError(e)) throw e;
+    }
+  }
+  const wafCheck = detectHtmlOrWafChallenge(trimmed);
+  if (wafCheck.isWafChallenge || (status === 502 && wafCheck.isHtml)) {
+    throw new WafChallengeError(
+      buildWafChallengeDescriptor({
+        targetUrl,
+        vendor: wafCheck.vendor,
+        message: wafCheck.message,
+        isHtml: wafCheck.isHtml,
+        isWafChallenge: wafCheck.isWafChallenge,
+        alternateBaseUrls,
+      }),
+    );
+  }
+}
 
 export const DEFAULT_RORK_MODEL = 'gpt-4o-mini';
 
@@ -1134,6 +1189,7 @@ async function callOpenAI(
   const shouldStartWithProxy = Boolean(options?.preferProxyOnWeb && canUseWebProxy);
 
   const postViaProxy = async (body: Record<string, any>) => {
+    const wafCookie = getWafClearanceForUrl(url);
     return fetch('/api/openai-proxy', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1142,6 +1198,7 @@ async function callOpenAI(
         protocol: 'openai-chat',
         model,
         apiKey: effectiveAuthKey,
+        ...(wafCookie ? { wafClearanceCookie: wafCookie } : {}),
         body,
       }),
       signal,
@@ -1228,11 +1285,13 @@ async function callOpenAI(
 
   if (!response.ok) {
     const errorText = await response.text().catch(() => 'Unknown error');
+    throwIfWafChallengeError(response.status, errorText, url);
     if (isThoughtSignatureError(response.status, errorText)) {
       console.log('[AI] Detected HTTP 400 thoughtSignature error on OpenAI-compatible endpoint; retrying with flattened tool turns...');
       response = await executeRequest(true);
       if (!response.ok) {
         const retryErrorText = await response.text().catch(() => 'Unknown error');
+        throwIfWafChallengeError(response.status, retryErrorText, url);
         throw new AIError(response.status, 'Error (' + response.status + '): ' + retryErrorText.slice(0, 300));
       }
     } else {
@@ -1404,7 +1463,8 @@ async function postUniversalProxy(
   model?: string,
   extraHeaders?: Record<string, string>,
 ): Promise<Response> {
-  return fetch('/api/openai-proxy', {
+  const wafCookie = getWafClearanceForUrl(endpoint);
+  const res = await fetch('/api/openai-proxy', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -1413,10 +1473,16 @@ async function postUniversalProxy(
       model,
       apiKey,
       body,
+      ...(wafCookie ? { wafClearanceCookie: wafCookie } : {}),
       ...(extraHeaders ? { extraHeaders } : {}),
     }),
     signal,
   });
+  if (res.status === 502) {
+    const cloneText = await res.clone().text().catch(() => '');
+    throwIfWafChallengeError(res.status, cloneText, endpoint);
+  }
+  return res;
 }
 
 async function callOpenAIResponses(
@@ -2467,6 +2533,7 @@ async function callCustomFormat(
   let response: Response;
 
   if (isWebBrowser && !isLocal) {
+    const wafCookie = getWafClearanceForUrl(expandedUrl);
     response = await fetch('/api/openai-proxy', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2475,6 +2542,7 @@ async function callCustomFormat(
         protocol: 'custom-format',
         model: safeModel,
         apiKey,
+        ...(wafCookie ? { wafClearanceCookie: wafCookie } : {}),
         extraHeaders: sanitizeExtraHeaders(customFormat.extraHeaders),
         customAuth: {
           authType: customFormat.authType,
@@ -2517,6 +2585,7 @@ async function callCustomFormat(
 
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
+    throwIfWafChallengeError(response.status, errText, expandedUrl);
     throw new Error(`Custom Format Error (${response.status}): ${errText.slice(0, 320)}`);
   }
 
@@ -2562,8 +2631,25 @@ async function callProviderDirect(
   customEndpoint?: string,
   customProtocol?: AIProtocolType | string,
   customFormat?: CustomProviderFormat | null,
+  dynamicProfile?: DynamicProviderProfile | null,
 ): Promise<{ content: string; toolCalls: { id: string; name: string; arguments: Record<string, any>; thoughtSignature?: string; extra_content?: Record<string, any> }[]; usedFallback?: boolean; fallbackProvider?: string; tokenUsage?: TokenUsageRecord }> {
   const safeModel = resolveDefaultModel(provider, model);
+
+  // Dynamic Provider Profile with custom template/auth -> execute via Custom Format adapter
+  if (dynamicProfile) {
+    const derivedCustomFmt = profileToCustomFormat(dynamicProfile);
+    if (derivedCustomFmt) {
+      return await callCustomFormat(
+        derivedCustomFmt,
+        apiKey,
+        safeModel,
+        messages,
+        tools,
+        systemPrompt,
+        signal,
+      );
+    }
+  }
 
   // If user activated a Custom Format adapter (explicit protocol or enabled format on custom/any endpoint)
   if (
@@ -2586,26 +2672,29 @@ async function callProviderDirect(
   if (provider === 'rork') {
     return await callRork(messages, systemPrompt, tools, safeModel, signal);
   }
-  if (provider === 'openrouter') {
+  if (provider === 'openrouter' && !dynamicProfile?.isCustom) {
     return await callOpenRouter(apiKey, safeModel, messages, tools, systemPrompt, signal);
   }
 
-  const providerConfig = AI_PROVIDERS.find(p => p.id === provider);
+  const providerConfig = dynamicProfile || AI_PROVIDERS.find(p => p.id === provider);
   const rawEndpoint =
     provider === 'custom'
       ? (customEndpoint || '').trim()
-      : (providerConfig?.baseUrl || '').trim();
+      : (providerConfig?.baseUrl || customEndpoint || '').trim();
 
-  if (provider === 'custom' && !rawEndpoint) {
-    throw new Error('Custom Endpoint URL is missing. Please enter an endpoint URL in Settings.');
+  if ((provider === 'custom' || dynamicProfile?.isCustom) && !rawEndpoint) {
+    throw new Error('Provider Endpoint URL is missing. Please configure an endpoint URL in Settings.');
   }
 
   const protocol: ResolvedProtocolType =
     provider === 'custom'
       ? detectEndpointProtocol(rawEndpoint, customProtocol === 'custom-format' ? 'auto' : customProtocol)
-      : detectEndpointProtocol(rawEndpoint, providerConfig?.protocol || 'openai-chat');
+      : detectEndpointProtocol(
+          rawEndpoint,
+          providerConfig?.protocol === 'custom-format' ? 'auto' : (providerConfig?.protocol || 'openai-chat'),
+        );
 
-  const preferProxyOnWeb = providerConfig?.preferProxyOnWeb ?? (provider === 'custom');
+  const preferProxyOnWeb = providerConfig?.preferProxyOnWeb ?? (provider === 'custom' || Boolean(dynamicProfile?.isCustom));
 
   switch (protocol) {
     case 'anthropic':
@@ -2651,7 +2740,26 @@ export async function callAI(
   customEndpoint?: string,
   fallbackSettings?: Record<string, string>,
 ): Promise<{ content: string; toolCalls: { id: string; name: string; arguments: Record<string, any>; thoughtSignature?: string; extra_content?: Record<string, any> }[]; usedFallback?: boolean; fallbackProvider?: string; tokenUsage?: TokenUsageRecord }> {
-  if (!apiKey && provider !== 'rork' && provider !== 'custom' && provider !== 'ollama') {
+  let dynamicProfile: DynamicProviderProfile | null = null;
+  if (fallbackSettings?.dynamicProviderJson) {
+    try {
+      const parsedProf = JSON.parse(fallbackSettings.dynamicProviderJson);
+      if (parsedProf && typeof parsedProf === 'object' && parsedProf.id) {
+        dynamicProfile = parsedProf as DynamicProviderProfile;
+      }
+    } catch {
+      dynamicProfile = null;
+    }
+  }
+
+  const keyOptional =
+    provider === 'rork' ||
+    provider === 'custom' ||
+    provider === 'ollama' ||
+    dynamicProfile?.authType === 'none' ||
+    Boolean(dynamicProfile?.baseUrl && isLocalEndpointUrl(dynamicProfile.baseUrl));
+
+  if (!apiKey && !keyOptional) {
     throw new Error('API key missing. Please configure in settings.\n\nTip: Choose "AI for Free" or "Studio AI" as provider for free usage!');
   }
 
@@ -2663,7 +2771,7 @@ export async function callAI(
     }
   }
 
-  const safeModel = resolveDefaultModel(provider, model);
+  const safeModel = resolveDefaultModel(provider, model || dynamicProfile?.models?.[0]?.id);
   const customProtocol = fallbackSettings?.customProtocol as AIProtocolType | undefined;
   let customFormat: CustomProviderFormat | null = null;
   if (fallbackSettings?.customFormatJson) {
@@ -2712,6 +2820,7 @@ export async function callAI(
           customEndpoint,
           customProtocol,
           customFormat,
+          dynamicProfile,
         );
         if (!result.content && (!result.toolCalls || result.toolCalls.length === 0)) {
           throw new Error('Empty response received from model (No text, no tools).');
@@ -2720,6 +2829,19 @@ export async function callAI(
       } catch (error: any) {
         lastError = error;
         console.log('[AI] Attempt', attempt + 1, 'failed:', error?.message?.slice(0, 100));
+
+        // Interactive WAF / Captcha challenge: surface immediately to UI so user can solve & retry
+        if (isWafChallengeError(error)) {
+          if (dynamicProfile?.alternateBaseUrls?.length && error.challenge) {
+            error.challenge.suggestedAlternateUrls = [
+              ...new Set([
+                ...(error.challenge.suggestedAlternateUrls || []),
+                ...dynamicProfile.alternateBaseUrls,
+              ]),
+            ];
+          }
+          throw error;
+        }
 
         if (isAuthError(error)) {
           throw new Error('Invalid API key for ' + provider + '. Please check your key in settings.');

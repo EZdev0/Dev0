@@ -12,6 +12,7 @@ import {
   resolveProviderChatUrl,
   resolveProviderModelsUrl,
   ResolvedProtocolType,
+  safeServerFetch,
 } from '../../utils/url-safety';
 import {
   buildDiagnosticJsonReport,
@@ -26,6 +27,22 @@ import {
   renderCustomRequestBody,
   sanitizeExtraHeaders,
 } from '../../utils/custom-adapter';
+import {
+  deleteProviderProfileFromSettings,
+  exportProviderProfileJson,
+  getEffectiveProviders,
+  importProvidersFromAnySource,
+  upsertProviderProfileInSettings,
+} from '../../utils/provider-registry';
+import {
+  buildWafChallengeDescriptor,
+  clearWafClearance,
+  getWafClearanceForUrl,
+  isWafChallengeError,
+  sanitizeWafCookieHeader,
+  setWafClearanceForUrl,
+  WafChallengeError,
+} from '../../utils/waf-session';
 import { POST as modelsPOST } from '../../app/api/models+api';
 import { POST as openaiProxyPOST } from '../../app/api/openai-proxy+api';
 
@@ -806,4 +823,279 @@ describe('Multi-Protocol AI Architecture & All 21 Providers', () => {
       expect(jsonStr).not.toContain('sk-my-real-secret-9999');
     });
   });
+
+  describe('Dynamic Provider Registry (Zero Hardcoding & Open Catalog Import)', () => {
+    it('supports full CRUD (create, edit, export, delete) without breaking built-in starter presets', () => {
+      const initial = getEffectiveProviders(DEFAULT_SETTINGS);
+      expect(initial.length).toBe(AI_PROVIDERS.length);
+
+      // Upsert a brand-new arbitrary custom provider
+      const created = upsertProviderProfileInSettings(DEFAULT_SETTINGS, {
+        name: 'My Relay Gateway',
+        baseUrl: 'https://relay.custom-domain.example/v1',
+        alternateBaseUrls: ['https://backup.custom-domain.example/v1'],
+        protocol: 'openai-chat',
+        authType: 'bearer',
+        models: [{ id: 'relay-model-1', name: 'Relay Model 1' }],
+      });
+      const settingsWithCustom = { ...DEFAULT_SETTINGS, ...created.settingsPatch };
+      const afterCreate = getEffectiveProviders(settingsWithCustom);
+      expect(afterCreate.length).toBe(AI_PROVIDERS.length + 1);
+      const found = afterCreate.find(p => p.id === created.profile.id);
+      expect(found?.name).toBe('My Relay Gateway');
+      expect(found?.isCustom).toBe(true);
+      expect(found?.alternateBaseUrls).toEqual(['https://backup.custom-domain.example/v1']);
+
+      // Export JSON must round-trip cleanly without secrets
+      const exported = exportProviderProfileJson(created.profile);
+      const reimported = importProvidersFromAnySource(exported);
+      expect(reimported.ok).toBe(true);
+      expect(reimported.profiles.length).toBe(1);
+      expect(reimported.profiles[0].baseUrl).toBe('https://relay.custom-domain.example/v1');
+
+      // Delete custom profile and verify active provider safely falls back to rork
+      const selectedCustom = { ...settingsWithCustom, selectedProvider: created.profile.id };
+      const delPatch = deleteProviderProfileFromSettings(selectedCustom, created.profile.id);
+      expect(delPatch.selectedProvider).toBe('rork');
+      const afterDelete = getEffectiveProviders({ ...selectedCustom, ...delPatch });
+      expect(afterDelete.find(p => p.id === created.profile.id)).toBeUndefined();
+    });
+
+    it('imports arbitrary providers from models.dev catalogs, LiteLLM model_list, and cURL snippets', () => {
+      // 1. models.dev / open catalog map
+      const modelsDevImport = importProvidersFromAnySource(
+        JSON.stringify({
+          acmeai: {
+            id: 'acmeai',
+            name: 'Acme AI Cloud',
+            api: 'https://api.acme-ai.example/v1',
+            doc: 'https://docs.acme-ai.example',
+            models: {
+              'acme-pro-1': { id: 'acme-pro-1', name: 'Acme Pro 1' },
+              'acme-fast-1': { id: 'acme-fast-1', name: 'Acme Fast 1' },
+            },
+          },
+        }),
+      );
+      expect(modelsDevImport.ok).toBe(true);
+      expect(modelsDevImport.sourceKind).toContain('models-dev');
+      expect(modelsDevImport.profiles).toHaveLength(1);
+      expect(modelsDevImport.profiles[0].name).toBe('Acme AI Cloud');
+      expect(modelsDevImport.profiles[0].models.map(m => m.id)).toContain('acme-pro-1');
+
+      // 2. LiteLLM model_list JSON
+      const litellmImport = importProvidersFromAnySource(
+        JSON.stringify({
+          model_list: [
+            {
+              model_name: 'proxy-claude',
+              litellm_params: {
+                model: 'anthropic/claude-sonnet-4',
+                api_base: 'https://litellm.example.org/v1',
+              },
+            },
+            {
+              model_name: 'proxy-gpt',
+              litellm_params: {
+                model: 'openai/gpt-4.1',
+                api_base: 'https://litellm.example.org/v1',
+              },
+            },
+          ],
+        }),
+      );
+      expect(litellmImport.ok).toBe(true);
+      expect(litellmImport.sourceKind).toBe('litellm-config');
+      expect(litellmImport.profiles).toHaveLength(1);
+      expect(litellmImport.profiles[0].models.length).toBe(2);
+
+      // 3. Raw cURL snippet
+      const curlImport = importProvidersFromAnySource(
+        `curl https://gateway.example.net/v1/chat/completions -H "Authorization: Bearer $API_KEY" -d '{"model":"my-edge-llm","messages":[{"role":"user","content":"Hi"}]}'`,
+      );
+      expect(curlImport.ok).toBe(true);
+      expect(curlImport.profiles).toHaveLength(1);
+      expect(curlImport.profiles[0].baseUrl).toContain('gateway.example.net');
+      expect(curlImport.profiles[0].models[0].id).toBe('my-edge-llm');
+    });
+  });
+
+  describe('Interactive WAF / Captcha Clearance Security & Redirect Cookie Stripping', () => {
+    beforeEach(() => {
+      clearWafClearance();
+    });
+
+    it('enforces strict single-host isolation, clearability, CRLF rejection, and log redaction', () => {
+      // Reject header injection / malformed cookies
+      expect(sanitizeWafCookieHeader('acw_sc__v2=ok\r\nX-Evil: 1')).toBe(null);
+      expect(sanitizeWafCookieHeader('no-equals-sign')).toBe(null);
+      expect(sanitizeWafCookieHeader('Cookie: acw_sc__v2=abc123; cf_clearance=xyz789')).toBe(
+        'acw_sc__v2=abc123; cf_clearance=xyz789',
+      );
+
+      // Store host-scoped clearance
+      const stored = setWafClearanceForUrl(
+        'https://gateway-a.example.org/v1/chat/completions',
+        'acw_sc__v2=token-host-a',
+        'Aliyun WAF',
+        60_000,
+      );
+      expect(stored.ok).toBe(true);
+      expect(getWafClearanceForUrl('https://gateway-a.example.org/v1/models')).toBe(
+        'acw_sc__v2=token-host-a',
+      );
+      // Must NEVER match another host or parent domain
+      expect(getWafClearanceForUrl('https://gateway-b.example.org/v1/models')).toBeUndefined();
+      expect(getWafClearanceForUrl('https://example.org/v1/models')).toBeUndefined();
+
+      // Explicit clear removes clearance cleanly
+      clearWafClearance('https://gateway-a.example.org/v1/models');
+      expect(getWafClearanceForUrl('https://gateway-a.example.org/v1/models')).toBeUndefined();
+
+      // WafChallengeError type guard works
+      const descriptor = buildWafChallengeDescriptor({
+        targetUrl: 'https://gateway-a.example.org/v1/chat/completions',
+        vendor: 'Aliyun WAF',
+        isWafChallenge: true,
+        isHtml: true,
+      });
+      const err = new WafChallengeError(descriptor);
+      expect(isWafChallengeError(err)).toBe(true);
+      expect(isWafChallengeError(new Error('normal error'))).toBe(false);
+
+      // Diagnostic secret redaction must scrub Cookie headers and WAF clearance values
+      const scrubbed = redactSecretsForDiagnostics(
+        'Header Cookie: acw_sc__v2=secret999; cf_clearance=cfsecret888; aws-waf-token=awstoken777',
+      );
+      expect(scrubbed).not.toContain('secret999');
+      expect(scrubbed).not.toContain('cfsecret888');
+      expect(scrubbed).not.toContain('awstoken777');
+    });
+
+    it('strips Cookie header unconditionally across redirect hops in safeServerFetch', async () => {
+      const origFetch = global.fetch;
+      const seenHeaders: Record<string, string>[] = [];
+      let callCount = 0;
+
+      global.fetch = (async (_input: any, init?: any) => {
+        callCount++;
+        const hdrs: Record<string, string> = {};
+        if (init?.headers) {
+          for (const [k, v] of Object.entries(init.headers as Record<string, string>)) {
+            hdrs[k.toLowerCase()] = String(v);
+          }
+        }
+        seenHeaders.push(hdrs);
+        if (callCount === 1) {
+          return new Response('', {
+            status: 302,
+            headers: { Location: 'https://api.example.com/v2/models' },
+          });
+        }
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
+
+      try {
+        const res = await safeServerFetch('https://api.example.com/v1/models', {
+          method: 'GET',
+          headers: {
+            Cookie: 'acw_sc__v2=ephemeral-token',
+            Accept: 'application/json',
+          },
+        });
+        expect(res.status).toBe(200);
+        expect(seenHeaders).toHaveLength(2);
+        expect(seenHeaders[0].cookie).toBe('acw_sc__v2=ephemeral-token');
+        // Redirect hop MUST NOT carry the Cookie header
+        expect(seenHeaders[1].cookie).toBeUndefined();
+      } finally {
+        global.fetch = origFetch;
+      }
+    });
+
+    it('forwards validated wafClearanceCookie in /api/models & /api/openai-proxy and emits structured wafChallenge on HTML block', async () => {
+      const origFetch = global.fetch;
+      const capturedHeaders: Record<string, string>[] = [];
+
+      global.fetch = (async (_input: any, init?: any) => {
+        const h = (init?.headers || {}) as Record<string, string>;
+        capturedHeaders.push({ ...h });
+        if (h.Cookie === 'acw_sc__v2=solved-token') {
+          return new Response(
+            JSON.stringify({ data: [{ id: 'verified-model-1', name: 'Verified Model 1' }] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          '<!doctype html><meta name="aliyun_waf_aa" content="abc"><div id="aliyunCaptcha-sliding-slider"></div>',
+          { status: 200, headers: { 'Content-Type': 'text/html' } },
+        );
+      }) as typeof fetch;
+
+      try {
+        // Without clearance cookie -> structured wafChallenge returned
+        const blockedRes = await modelsPOST(
+          new Request('http://localhost:3000/api/models', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              endpoint: 'https://captcha-gateway.example.org/v1',
+              apiKey: 'sk-test-1234',
+              protocol: 'openai-chat',
+              autoProbe: false,
+            }),
+          }),
+        );
+        const blockedJson = await blockedRes.json();
+        expect(blockedJson.wafChallenge?.isWafChallenge).toBe(true);
+        expect(blockedJson.wafChallenge?.hostname).toBe('captcha-gateway.example.org');
+
+        // With valid host-scoped clearance cookie -> succeeds cleanly
+        const okRes = await modelsPOST(
+          new Request('http://localhost:3000/api/models', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              endpoint: 'https://captcha-gateway.example.org/v1',
+              apiKey: 'sk-test-1234',
+              protocol: 'openai-chat',
+              autoProbe: false,
+              wafClearanceCookie: 'acw_sc__v2=solved-token',
+            }),
+          }),
+        );
+        const okJson = await okRes.json();
+        expect(okRes.status).toBe(200);
+        expect(okJson.data).toHaveLength(1);
+        expect(okJson.data[0].id).toBe('verified-model-1');
+      } finally {
+        global.fetch = origFetch;
+      }
+    });
+  });
+
+  describe('AAA Mobile & Desktop UI Regression Invariants', () => {
+    it('enforces 100% English copy in SponsorBanner & Settings and scrollable non-overlapping empty state in Projects', () => {
+      const sponsorSrc = fs.readFileSync(path.join(ROOT, 'components/SponsorBanner.tsx'), 'utf8');
+      expect(sponsorSrc).not.toContain('Schau doch mal');
+      expect(sponsorSrc).not.toContain('kontaktiere');
+      expect(sponsorSrc).toContain('maxHeight');
+
+      const homeSrc = fs.readFileSync(path.join(ROOT, 'app/(tabs)/(home)/index.tsx'), 'utf8');
+      expect(homeSrc).toContain('emptyStateScrollContent');
+
+      const settingsSrc = fs.readFileSync(path.join(ROOT, 'app/(tabs)/settings/index.tsx'), 'utf8');
+      expect(settingsSrc).not.toContain('Kostenlos');
+      expect(settingsSrc).toContain('DynamicProviderModal');
+      expect(settingsSrc).toContain('WafChallengeModal');
+      expect(settingsSrc).toContain('getEffectiveProviders');
+
+      const chatSrc = fs.readFileSync(path.join(ROOT, 'app/(tabs)/chat/index.tsx'), 'utf8');
+      expect(chatSrc).toContain('WafChallengeModal');
+    });
+  });
 });
+

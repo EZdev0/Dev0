@@ -75,6 +75,9 @@ import {
   createSubAgentCronJob,
   normalizeSubAgentSlug,
 } from '@/utils/subagent-workspace';
+import { resolveProviderProfile } from '@/utils/provider-registry';
+import { isLocalEndpointUrl } from '@/utils/url-safety';
+import { clearWafClearance } from '@/utils/waf-session';
 
 function uniqueId(prefix: string = ''): string {
   return prefix + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
@@ -880,6 +883,7 @@ export const [AppProvider, useApp] = createContextHook(() => {
   );
 
   const signOutRealGoogleFirebase = useCallback(async () => {
+    clearWafClearance();
     await signOutFirebaseUser();
     resetToGuestSession();
   }, [resetToGuestSession]);
@@ -1361,7 +1365,14 @@ export const [AppProvider, useApp] = createContextHook(() => {
       }
     }
 
-    if (directKey || prov === 'ollama') {
+    const activeProfile = resolveProviderProfile(settings, prov);
+    const isKeylessDynamic = Boolean(
+      activeProfile &&
+        (activeProfile.authType === 'none' ||
+          (activeProfile.baseUrl && isLocalEndpointUrl(activeProfile.baseUrl))),
+    );
+
+    if (directKey || prov === 'ollama' || isKeylessDynamic) {
       return { provider: prov, apiKey: directKey, model: settings.selectedModel };
     }
 
@@ -1394,6 +1405,9 @@ export const [AppProvider, useApp] = createContextHook(() => {
         }
       }
     }
+    const activeDynamicProfile = (settings.customProviders || []).find(
+      p => p.id === settings.selectedProvider,
+    );
     return {
       ...dynamicKeys,
       openaiKey: settings.openaiKey || dynamicKeys.openai || '',
@@ -1408,6 +1422,7 @@ export const [AppProvider, useApp] = createContextHook(() => {
         settings.customFormat && settings.customFormat.enabled
           ? JSON.stringify(settings.customFormat)
           : '',
+      dynamicProviderJson: activeDynamicProfile ? JSON.stringify(activeDynamicProfile) : '',
     };
   }, [settings]);
 

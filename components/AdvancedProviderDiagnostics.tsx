@@ -22,6 +22,7 @@ import {
   Globe,
   Play,
   RefreshCw,
+  ShieldAlert,
   Terminal,
   Upload,
   Wrench,
@@ -29,7 +30,6 @@ import {
 import * as Clipboard from 'expo-clipboard';
 import { IDE } from '@/constants/colors';
 import {
-  AI_PROVIDERS,
   AIProtocolType,
   AppSettings,
   buildProviderKeyUpdate,
@@ -48,12 +48,19 @@ import {
   renderCustomRequestBody,
   sanitizeExtraHeaders,
 } from '@/utils/custom-adapter';
+import { getEffectiveProviders } from '@/utils/provider-registry';
 import {
   detectEndpointProtocol,
   isLocalEndpointUrl,
   ResolvedProtocolType,
   resolveProviderChatUrl,
 } from '@/utils/url-safety';
+import {
+  buildWafChallengeDescriptor,
+  getWafClearanceForUrl,
+  WafChallengeDescriptor,
+} from '@/utils/waf-session';
+import WafChallengeModal from '@/components/WafChallengeModal';
 
 export interface ModelProbeAttemptInfo {
   url: string;
@@ -74,6 +81,7 @@ export interface ModelDiscoveryDiagnostics {
   authStyle?: string;
   hint?: string;
   rawPreview?: string;
+  wafChallenge?: WafChallengeDescriptor;
 }
 
 interface ChatTestDiagnosticResult {
@@ -85,6 +93,7 @@ interface ChatTestDiagnosticResult {
   authHeaderUsed: string;
   transport?: string;
   wafVendor?: string;
+  wafChallenge?: WafChallengeDescriptor;
   extractedReply: string;
   rawPreview: string;
   hint: string;
@@ -201,8 +210,9 @@ export default function AdvancedProviderDiagnostics({
   const [expanded, setExpanded] = useState(false);
   const [activeTab, setActiveTab] = useState<'diagnostics' | 'format'>('diagnostics');
 
+  const effectiveProviders = getEffectiveProviders(settings);
   const activeProviderConfig =
-    AI_PROVIDERS.find(p => p.id === settings.selectedProvider) ?? AI_PROVIDERS[0];
+    effectiveProviders.find(p => p.id === settings.selectedProvider) ?? effectiveProviders[0];
   const defaultActiveUrl =
     settings.selectedProvider === 'custom'
       ? settings.customEndpoint || ''
@@ -211,6 +221,10 @@ export default function AdvancedProviderDiagnostics({
   const [probeUrlInput, setProbeUrlInput] = useState(defaultActiveUrl);
   const [isTestingChat, setIsTestingChat] = useState(false);
   const [chatTestResult, setChatTestResult] = useState<ChatTestDiagnosticResult | null>(null);
+  const [activeWafModal, setActiveWafModal] = useState<{
+    challenge: WafChallengeDescriptor;
+    retryMode: 'chat' | 'models';
+  } | null>(null);
 
   // Script / cURL / JSON Importer state
   const [scriptInput, setScriptInput] = useState('');
@@ -458,6 +472,7 @@ export default function AdvancedProviderDiagnostics({
         }
 
         // Remote provider: always go through CORS-safe server diagnostic proxy
+        const wafCookie = getWafClearanceForUrl(targetEndpoint);
         const proxyRes = await fetch('/api/openai-proxy', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -467,6 +482,10 @@ export default function AdvancedProviderDiagnostics({
             model: modelId,
             apiKey: apiKey === 'rork_builtin' ? '' : apiKey,
             diagnosticMode: true,
+            ...(wafCookie ? { wafClearanceCookie: wafCookie } : {}),
+            ...(activeProviderConfig.alternateBaseUrls?.length
+              ? { alternateBaseUrls: activeProviderConfig.alternateBaseUrls }
+              : {}),
             extraHeaders:
               useCustomFmt && effectiveFormat
                 ? sanitizeExtraHeaders(effectiveFormat.extraHeaders)
@@ -511,6 +530,20 @@ export default function AdvancedProviderDiagnostics({
               useCustomFmt ? effectiveFormat?.responseTextPath : undefined,
             );
 
+        const wafDescriptor = isHtmlOrWaf
+          ? buildWafChallengeDescriptor({
+              targetUrl: diag.resolvedUrl || targetEndpoint,
+              vendor: wafCheck?.vendor || 'HTML / WAF Challenge',
+              message: wafCheck?.message,
+              isHtml: wafCheck?.isHtml,
+              isWafChallenge: wafCheck?.isWafChallenge,
+              alternateBaseUrls:
+                wafCheck?.suggestedAlternateUrls?.length > 0
+                  ? wafCheck.suggestedAlternateUrls
+                  : activeProviderConfig.alternateBaseUrls,
+            })
+          : undefined;
+
         setChatTestResult({
           ok: Boolean(diag.ok && !isHtmlOrWaf && extractedReply),
           status: diag.status,
@@ -520,6 +553,7 @@ export default function AdvancedProviderDiagnostics({
           authHeaderUsed: diag.authHeaderUsed || 'none',
           transport: 'CORS-Safe Server Proxy',
           wafVendor: isHtmlOrWaf ? wafCheck?.vendor || 'HTML / WAF Challenge' : undefined,
+          wafChallenge: wafDescriptor,
           extractedReply: extractedReply.slice(0, 260),
           rawPreview: diag.rawPreview || '',
           hint: isHtmlOrWaf
@@ -979,6 +1013,29 @@ export default function AdvancedProviderDiagnostics({
                     </View>
                   )}
                   <Text style={styles.hintText}>{chatTestResult.hint}</Text>
+                  {Boolean(chatTestResult.wafVendor) && (
+                    <TouchableOpacity
+                      style={styles.wafSolveBtn}
+                      onPress={() =>
+                        setActiveWafModal({
+                          challenge:
+                            chatTestResult.wafChallenge ||
+                            buildWafChallengeDescriptor({
+                              targetUrl: chatTestResult.resolvedUrl,
+                              vendor: chatTestResult.wafVendor,
+                              message: chatTestResult.hint,
+                              alternateBaseUrls: activeProviderConfig.alternateBaseUrls,
+                            }),
+                          retryMode: 'chat',
+                        })
+                      }
+                    >
+                      <ShieldAlert size={15} color="#fff" />
+                      <Text style={styles.wafSolveBtnText}>
+                        Solve Captcha / Verify &amp; Retry Chat
+                      </Text>
+                    </TouchableOpacity>
+                  )}
                   {Boolean(chatTestResult.rawPreview) && (
                     <View style={styles.rawBox}>
                       <Text style={styles.rawLabel}>Raw Provider Response (secrets redacted):</Text>
@@ -1017,6 +1074,36 @@ export default function AdvancedProviderDiagnostics({
                     >
                       {lastDiscoveryDiagnostics.hint}
                     </Text>
+                    {Boolean(
+                      lastDiscoveryDiagnostics.wafChallenge ||
+                        lastDiscoveryDiagnostics.attempts.some(a => a.wafVendor),
+                    ) && (
+                      <TouchableOpacity
+                        style={[styles.wafSolveBtn, { marginTop: 8 }]}
+                        onPress={() => {
+                          const wafAtt = lastDiscoveryDiagnostics.attempts.find(a => a.wafVendor);
+                          setActiveWafModal({
+                            challenge:
+                              lastDiscoveryDiagnostics.wafChallenge ||
+                              buildWafChallengeDescriptor({
+                                targetUrl:
+                                  wafAtt?.url ||
+                                  lastDiscoveryDiagnostics.detectedModelsUrl ||
+                                  probeUrlInput,
+                                vendor: wafAtt?.wafVendor || 'Web Application Firewall',
+                                message: lastDiscoveryDiagnostics.hint,
+                                alternateBaseUrls: activeProviderConfig.alternateBaseUrls,
+                              }),
+                            retryMode: 'models',
+                          });
+                        }}
+                      >
+                        <ShieldAlert size={15} color="#fff" />
+                        <Text style={styles.wafSolveBtnText}>
+                          Solve Captcha / Verify &amp; Retry Models
+                        </Text>
+                      </TouchableOpacity>
+                    )}
                   </View>
                 )}
 
@@ -1363,6 +1450,31 @@ export default function AdvancedProviderDiagnostics({
           )}
         </View>
       )}
+      <WafChallengeModal
+        visible={Boolean(activeWafModal)}
+        challenge={activeWafModal?.challenge ?? null}
+        onClose={() => setActiveWafModal(null)}
+        onVerifiedRetry={async options => {
+          const current = activeWafModal;
+          if (!current) return;
+          if (options?.alternateBaseUrl) {
+            setProbeUrlInput(options.alternateBaseUrl);
+            if (settings.selectedProvider === 'custom') {
+              updateSettings({ customEndpoint: options.alternateBaseUrl });
+            }
+          }
+          if (current.retryMode === 'chat') {
+            await handleRunLiveChatTest(undefined, {
+              forceDirectBrowser: Boolean(options?.useDirectBrowser),
+            });
+          } else {
+            await onProbeModels(
+              settings.selectedProvider,
+              options?.alternateBaseUrl || probeUrlInput.trim() || defaultActiveUrl,
+            );
+          }
+        }}
+      />
     </View>
   );
 }
@@ -1380,18 +1492,34 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    minHeight: 48,
     paddingHorizontal: 12,
     paddingVertical: 10,
     backgroundColor: IDE.surface,
     gap: 8,
   },
   headerBarWarn: {
-    borderLeftWidth: 3,
-    borderLeftColor: IDE.warning,
+    backgroundColor: IDE.warning + '10',
   },
   headerBarCustomActive: {
-    borderLeftWidth: 3,
-    borderLeftColor: IDE.accent,
+    backgroundColor: IDE.accent + '10',
+  },
+  wafSolveBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    minHeight: 44,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: IDE.primary,
+    marginTop: 4,
+  },
+  wafSolveBtnText: {
+    color: '#ffffff',
+    fontSize: 13,
+    fontWeight: '700',
   },
   headerLeft: {
     flexDirection: 'row',

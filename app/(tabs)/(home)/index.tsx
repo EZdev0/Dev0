@@ -301,101 +301,52 @@ export default function ProjectsScreen() {
   if (projects.length === 0) {
     return (
       <View style={styles.container}>
-        <SponsorBanner style={{ marginHorizontal: 16, marginTop: 12, marginBottom: 0 }} />
-        <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: 28 }}>
-          <View
-            style={{
-              width: 84,
-              height: 84,
-              borderRadius: 22,
-              backgroundColor: IDE.primary + '16',
-              borderWidth: 1,
-              borderColor: IDE.primary + '45',
-              justifyContent: 'center',
-              alignItems: 'center',
-              marginBottom: 18,
-            }}
-          >
-            <FolderOpen size={38} color={IDE.primary} />
-          </View>
-          <Text style={{ fontSize: 19, fontWeight: '800', color: IDE.text, marginBottom: 8 }}>
-            No Projects Created Yet
-          </Text>
-          <Text
-            style={{
-              fontSize: 13,
-              color: IDE.muted,
-              textAlign: 'center',
-              maxWidth: 420,
-              lineHeight: 19,
-              marginBottom: 22,
-            }}
-          >
-            Create a sandboxed project to browse files, edit code, and run Agent Mode — or open the standalone Memory & Code Synapse Graph in Tools.
-          </Text>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, justifyContent: 'center' }}>
-            <TouchableOpacity
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 8,
-                backgroundColor: IDE.primary,
-                paddingHorizontal: 18,
-                paddingVertical: 11,
-                borderRadius: 10,
-              }}
-              onPress={() => setShowNewProject(true)}
-              activeOpacity={0.8}
-            >
-              <Plus size={16} color="#fff" />
-              <Text style={{ fontSize: 13, fontWeight: '700', color: '#fff' }}>
-                Create First Project
-              </Text>
-            </TouchableOpacity>
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={styles.emptyStateScrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
+          <SponsorBanner style={{ marginHorizontal: 16, marginTop: 12, marginBottom: 4 }} />
+          <View style={styles.emptyStateBody}>
+            <View style={styles.emptyStateIconBox}>
+              <FolderOpen size={36} color={IDE.primary} />
+            </View>
+            <Text style={styles.emptyStateTitle}>No Projects Created Yet</Text>
+            <Text style={styles.emptyStateDescription}>
+              Create a sandboxed project to browse files, edit code, and run Agent Mode — or open
+              the standalone Memory &amp; Code Synapse Graph in Tools.
+            </Text>
+            <View style={styles.emptyStateActions}>
+              <TouchableOpacity
+                style={styles.emptyPrimaryBtn}
+                onPress={() => setShowNewProject(true)}
+                activeOpacity={0.8}
+              >
+                <Plus size={16} color="#fff" />
+                <Text style={styles.emptyPrimaryBtnText}>Create First Project</Text>
+              </TouchableOpacity>
 
-            <TouchableOpacity
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 8,
-                backgroundColor: IDE.surface,
-                borderWidth: 1,
-                borderColor: IDE.border,
-                paddingHorizontal: 16,
-                paddingVertical: 11,
-                borderRadius: 10,
-              }}
-              onPress={() => router.push('/(tabs)/tools?tab=graph' as any)}
-              activeOpacity={0.8}
-            >
-              <GitBranch size={15} color={IDE.accent} />
-              <Text style={{ fontSize: 13, fontWeight: '700', color: IDE.text }}>
-                Open Synapse Graph (Tools)
-              </Text>
-            </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.emptySecondaryBtn}
+                onPress={() => router.push('/(tabs)/tools?tab=graph' as any)}
+                activeOpacity={0.8}
+              >
+                <GitBranch size={15} color={IDE.accent} />
+                <Text style={styles.emptySecondaryBtnText}>Open Synapse Graph (Tools)</Text>
+              </TouchableOpacity>
 
-            <TouchableOpacity
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 8,
-                backgroundColor: IDE.accent + '18',
-                borderWidth: 1,
-                borderColor: IDE.accent + '50',
-                paddingHorizontal: 16,
-                paddingVertical: 11,
-                borderRadius: 10,
-              }}
-              onPress={() => setShowTutorialModal(true)}
-              activeOpacity={0.8}
-            >
-              <FileText size={15} color={IDE.accent} />
-              <Text style={{ fontSize: 13, fontWeight: '700', color: IDE.accent }}>
-                English Tutorial
-              </Text>
-            </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.emptyTertiaryBtn}
+                onPress={() => setShowTutorialModal(true)}
+                activeOpacity={0.8}
+              >
+                <FileText size={15} color={IDE.accent} />
+                <Text style={styles.emptyTertiaryBtnText}>English Tutorial</Text>
+              </TouchableOpacity>
+            </View>
           </View>
-        </View>
+        </ScrollView>
 
         <NewProjectModal
           visible={showNewProject}
@@ -480,84 +431,89 @@ export default function ProjectsScreen() {
         </View>
       ) : null}
 
-      <View style={[styles.actionBar, { flexWrap: 'wrap', rowGap: 6 }]}>
-        <TouchableOpacity
-          style={styles.actionBarBtn}
-          onPress={() => openNewFileModal('', false)}
-          activeOpacity={0.7}
+      <View style={styles.actionBarWrapper}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.actionBar}
         >
-          <FilePlus size={15} color={IDE.accent} />
-          <Text style={styles.actionBarBtnText}>File</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={styles.actionBarBtn}
-          onPress={() => openNewFileModal('', true)}
-          activeOpacity={0.7}
-        >
-          <FolderPlus size={15} color={IDE.primary} />
-          <Text style={styles.actionBarBtnText}>Folder</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={styles.actionBarBtn}
-          onPress={handleOpenGitModal}
-          activeOpacity={0.7}
-        >
-          <GitBranch size={15} color={IDE.accent} />
-          <Text style={[styles.actionBarBtnText, { color: IDE.accent }]}>
-            Git ({restorePoints.length})
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={styles.actionBarBtn}
-          onPress={() => router.push('/(tabs)/tools?tab=graph' as any)}
-          activeOpacity={0.7}
-        >
-          <FolderArchive size={14} color={IDE.primary} />
-          <Text style={[styles.actionBarBtnText, { color: IDE.primary }]}>
-            Synapse Graph
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={styles.actionBarBtn}
-          onPress={() => setShowMasterConceptModal(true)}
-          activeOpacity={0.7}
-        >
-          <FileText size={14} color={IDE.primary} />
-          <Text style={[styles.actionBarBtnText, { color: IDE.primary }]}>Concept (DE/EN)</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={styles.actionBarBtn}
-          onPress={() => setShowTutorialModal(true)}
-          activeOpacity={0.7}
-        >
-          <FileText size={14} color={IDE.textSecondary} />
-          <Text style={styles.actionBarBtnText}>Tutorial</Text>
-        </TouchableOpacity>
-        {Boolean(currentProject) ? (
           <TouchableOpacity
             style={styles.actionBarBtn}
-            onPress={() =>
-              setDeleteTarget({
-                type: 'project',
-                idOrPath: currentProject!.id,
-                name: currentProject!.name,
-              })
-            }
+            onPress={() => openNewFileModal('', false)}
             activeOpacity={0.7}
           >
-            <Trash2 size={14} color={IDE.danger} />
-            <Text style={[styles.actionBarBtnText, { color: IDE.danger }]}>Delete Project</Text>
+            <FilePlus size={15} color={IDE.accent} />
+            <Text style={styles.actionBarBtnText}>File</Text>
           </TouchableOpacity>
-        ) : null}
-        <View style={styles.actionBarSpacer} />
-        <TouchableOpacity
-          style={[styles.actionBarBtn, styles.exportBtn]}
-          onPress={() => setShowExportModal(true)}
-          activeOpacity={0.7}
-        >
-          <Download size={15} color={IDE.warning} />
-          <Text style={[styles.actionBarBtnText, { color: IDE.warning }]}>Export</Text>
-        </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.actionBarBtn}
+            onPress={() => openNewFileModal('', true)}
+            activeOpacity={0.7}
+          >
+            <FolderPlus size={15} color={IDE.primary} />
+            <Text style={styles.actionBarBtnText}>Folder</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.actionBarBtn}
+            onPress={handleOpenGitModal}
+            activeOpacity={0.7}
+          >
+            <GitBranch size={15} color={IDE.accent} />
+            <Text style={[styles.actionBarBtnText, { color: IDE.accent }]}>
+              Git ({restorePoints.length})
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.actionBarBtn}
+            onPress={() => router.push('/(tabs)/tools?tab=graph' as any)}
+            activeOpacity={0.7}
+          >
+            <FolderArchive size={14} color={IDE.primary} />
+            <Text style={[styles.actionBarBtnText, { color: IDE.primary }]}>
+              Synapse Graph
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.actionBarBtn}
+            onPress={() => setShowMasterConceptModal(true)}
+            activeOpacity={0.7}
+          >
+            <FileText size={14} color={IDE.primary} />
+            <Text style={[styles.actionBarBtnText, { color: IDE.primary }]}>Concept</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.actionBarBtn}
+            onPress={() => setShowTutorialModal(true)}
+            activeOpacity={0.7}
+          >
+            <FileText size={14} color={IDE.textSecondary} />
+            <Text style={styles.actionBarBtnText}>Tutorial</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.actionBarBtn, styles.exportBtn]}
+            onPress={() => setShowExportModal(true)}
+            activeOpacity={0.7}
+          >
+            <Download size={15} color={IDE.warning} />
+            <Text style={[styles.actionBarBtnText, { color: IDE.warning }]}>Export</Text>
+          </TouchableOpacity>
+          {Boolean(currentProject) ? (
+            <TouchableOpacity
+              style={styles.actionBarBtn}
+              onPress={() =>
+                setDeleteTarget({
+                  type: 'project',
+                  idOrPath: currentProject!.id,
+                  name: currentProject!.name,
+                })
+              }
+              activeOpacity={0.7}
+            >
+              <Trash2 size={14} color={IDE.danger} />
+              <Text style={[styles.actionBarBtnText, { color: IDE.danger }]}>Delete Project</Text>
+            </TouchableOpacity>
+          ) : null}
+        </ScrollView>
       </View>
 
       <SponsorBanner style={{ marginHorizontal: 16, marginTop: 12, marginBottom: 0 }} />
@@ -1292,6 +1248,104 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: IDE.bg,
   },
+  emptyStateScrollContent: {
+    flexGrow: 1,
+    paddingBottom: 32,
+  },
+  emptyStateBody: {
+    flexGrow: 1,
+    justifyContent: 'center' as const,
+    alignItems: 'center' as const,
+    paddingHorizontal: 24,
+    paddingTop: 20,
+    paddingBottom: 24,
+  },
+  emptyStateIconBox: {
+    width: 76,
+    height: 76,
+    borderRadius: 20,
+    backgroundColor: IDE.primary + '16',
+    borderWidth: 1,
+    borderColor: IDE.primary + '45',
+    justifyContent: 'center' as const,
+    alignItems: 'center' as const,
+    marginBottom: 16,
+  },
+  emptyStateTitle: {
+    fontSize: 20,
+    fontWeight: '800' as const,
+    color: IDE.text,
+    marginBottom: 8,
+    textAlign: 'center' as const,
+  },
+  emptyStateDescription: {
+    fontSize: 14,
+    color: IDE.textSecondary,
+    textAlign: 'center' as const,
+    maxWidth: 420,
+    lineHeight: 21,
+    marginBottom: 22,
+  },
+  emptyStateActions: {
+    width: '100%',
+    maxWidth: 420,
+    flexDirection: 'row' as const,
+    flexWrap: 'wrap' as const,
+    gap: 10,
+    justifyContent: 'center' as const,
+  },
+  emptyPrimaryBtn: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    gap: 8,
+    minHeight: 46,
+    backgroundColor: IDE.primary,
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    borderRadius: 10,
+  },
+  emptyPrimaryBtnText: {
+    fontSize: 14,
+    fontWeight: '700' as const,
+    color: '#fff',
+  },
+  emptySecondaryBtn: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    gap: 8,
+    minHeight: 46,
+    backgroundColor: IDE.surface,
+    borderWidth: 1,
+    borderColor: IDE.border,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderRadius: 10,
+  },
+  emptySecondaryBtnText: {
+    fontSize: 14,
+    fontWeight: '600' as const,
+    color: IDE.text,
+  },
+  emptyTertiaryBtn: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    gap: 8,
+    minHeight: 44,
+    backgroundColor: IDE.accent + '18',
+    borderWidth: 1,
+    borderColor: IDE.accent + '50',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 10,
+  },
+  emptyTertiaryBtnText: {
+    fontSize: 13,
+    fontWeight: '700' as const,
+    color: IDE.accent,
+  },
   emptyContainer: {
     flex: 1,
     backgroundColor: IDE.bg,
@@ -1318,6 +1372,7 @@ const styles = StyleSheet.create({
     backgroundColor: IDE.primary,
     paddingHorizontal: 20,
     paddingVertical: 12,
+    minHeight: 44,
     borderRadius: 8,
     marginTop: 16,
   },
@@ -1377,7 +1432,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingVertical: 10,
+    minHeight: 44,
     backgroundColor: IDE.surface,
     borderBottomWidth: 1,
     borderBottomColor: IDE.border,
@@ -1389,22 +1445,24 @@ const styles = StyleSheet.create({
     color: IDE.text,
     padding: 0,
   },
+  actionBarWrapper: {
+    backgroundColor: IDE.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: IDE.border,
+  },
   actionBar: {
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     paddingHorizontal: 12,
     paddingVertical: 8,
-    backgroundColor: IDE.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: IDE.border,
-    gap: 10,
+    gap: 8,
   },
   actionBarBtn: {
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
     gap: 6,
-    minHeight: 40,
+    minHeight: 44,
     paddingHorizontal: 12,
     paddingVertical: 8,
     backgroundColor: IDE.bg,
@@ -1415,7 +1473,7 @@ const styles = StyleSheet.create({
   actionBarBtnText: {
     fontSize: 12,
     color: IDE.textSecondary,
-    fontWeight: '500' as const,
+    fontWeight: '600' as const,
   },
   actionBarSpacer: {
     flex: 1,
@@ -1444,8 +1502,9 @@ const styles = StyleSheet.create({
   statusBar: {
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
+    justifyContent: 'space-between' as const,
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingVertical: 8,
     backgroundColor: IDE.surface,
     borderTopWidth: 1,
     borderTopColor: IDE.border,
@@ -1459,16 +1518,17 @@ const styles = StyleSheet.create({
 const modalStyles = StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.7)',
+    backgroundColor: 'rgba(2, 6, 23, 0.76)',
     justifyContent: 'center' as const,
     alignItems: 'center' as const,
-    padding: 24,
+    padding: 16,
   },
   container: {
     width: '100%',
-    maxWidth: 400,
+    maxWidth: 420,
+    maxHeight: '88%',
     backgroundColor: IDE.surface,
-    borderRadius: 12,
+    borderRadius: 14,
     padding: 20,
     borderWidth: 1,
     borderColor: IDE.border,
@@ -1477,7 +1537,7 @@ const modalStyles = StyleSheet.create({
     fontSize: 18,
     fontWeight: '700' as const,
     color: IDE.text,
-    marginBottom: 16,
+    marginBottom: 14,
   },
   label: {
     fontSize: 12,
@@ -1489,11 +1549,13 @@ const modalStyles = StyleSheet.create({
     marginTop: 12,
   },
   input: {
+    minHeight: 44,
     backgroundColor: IDE.bg,
     borderWidth: 1,
     borderColor: IDE.border,
-    borderRadius: 6,
-    padding: 12,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
     fontSize: 15,
     color: IDE.text,
   },
@@ -1507,10 +1569,11 @@ const modalStyles = StyleSheet.create({
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     gap: 6,
+    minHeight: 44,
     paddingHorizontal: 12,
     paddingVertical: 10,
     backgroundColor: IDE.bg,
-    borderRadius: 6,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: IDE.border,
   },
@@ -1536,23 +1599,28 @@ const modalStyles = StyleSheet.create({
     marginTop: 20,
   },
   cancelBtn: {
+    minHeight: 44,
+    justifyContent: 'center' as const,
     paddingHorizontal: 16,
     paddingVertical: 10,
+    borderRadius: 8,
   },
   cancelText: {
     fontSize: 14,
     color: IDE.muted,
-    fontWeight: '500' as const,
+    fontWeight: '600' as const,
   },
   createBtn: {
+    minHeight: 44,
+    justifyContent: 'center' as const,
     paddingHorizontal: 20,
     paddingVertical: 10,
     backgroundColor: IDE.primary,
-    borderRadius: 6,
+    borderRadius: 8,
   },
   createText: {
     fontSize: 14,
     color: '#fff',
-    fontWeight: '600' as const,
+    fontWeight: '700' as const,
   },
 });

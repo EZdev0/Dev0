@@ -21,6 +21,7 @@ import ChatBubble from '@/components/ChatBubble';
 import AgentPlanView from '@/components/AgentPlanView';
 import ThinkingBlock from '@/components/ThinkingBlock';
 import SubAgentFloatingQuestionModal from '@/components/SubAgentFloatingQuestionModal';
+import WafChallengeModal from '@/components/WafChallengeModal';
 
 export default function ChatScreen() {
   const router = useRouter();
@@ -39,6 +40,9 @@ export default function ChatScreen() {
     viewingSubAgentSlug,
     setViewingSubAgentSlug,
     deleteSubAgentTemplate,
+    pendingWafChallenge,
+    dismissWafChallenge,
+    retryPendingWafChallenge,
   } = useChat();
   const {
     activePlan, isPlanning, isExecuting,
@@ -1476,6 +1480,13 @@ export default function ChatScreen() {
         onSubmit={submitSubAgentQuestionResponse}
         onSkip={submitSubAgentQuestionResponse}
         onClose={closeSubAgentQuestionModal}
+      />
+
+      <WafChallengeModal
+        visible={Boolean(pendingWafChallenge)}
+        challenge={pendingWafChallenge?.challenge ?? null}
+        onClose={dismissWafChallenge}
+        onVerifiedRetry={retryPendingWafChallenge}
       />
     </KeyboardAvoidingView>
   );

@@ -5,9 +5,9 @@ import {
 } from 'react-native';
 import {
   Key, Eye, EyeOff, ChevronDown, ChevronUp, ExternalLink,
-  Minus, Plus, Zap, Globe, Shield, RefreshCw, FlaskConical,
+  Minus, Plus, Zap, Globe, Shield, ShieldAlert, RefreshCw, FlaskConical,
   Info, Check, Sparkles, Star, Copy, CircleCheck, Circle,
-  Brain, FileText,
+  Brain, FileText, Pencil, Trash2,
   Heart, LayoutDashboard } from 'lucide-react-native';
 import * as Clipboard from 'expo-clipboard';
 import { useRouter } from 'expo-router';
@@ -17,11 +17,14 @@ import SponsorBanner from '@/components/SponsorBanner';
 import AdvancedProviderDiagnostics, {
   ModelDiscoveryDiagnostics,
 } from '@/components/AdvancedProviderDiagnostics';
+import DynamicProviderModal from '@/components/DynamicProviderModal';
+import WafChallengeModal from '@/components/WafChallengeModal';
 import {
   AI_PROVIDERS,
   AIProtocolType,
   buildProviderKeyUpdate,
   CustomProviderFormat,
+  DynamicProviderProfile,
   getProviderApiKey,
   PERSONAS,
 } from '@/types';
@@ -31,6 +34,16 @@ import {
   resolveProviderChatUrl,
   resolveProviderModelsUrl,
 } from '@/utils/url-safety';
+import {
+  deleteProviderProfileFromSettings,
+  getEffectiveProviders,
+  profileToCustomFormat,
+  upsertProviderProfileInSettings,
+} from '@/utils/provider-registry';
+import {
+  getWafClearanceForUrl,
+  WafChallengeDescriptor,
+} from '@/utils/waf-session';
 
 const PROTOCOL_OPTIONS: { id: AIProtocolType; label: string; hint: string }[] = [
   { id: 'auto', label: 'Auto-Detect', hint: 'Auto-probes protocol & paths' },
@@ -65,6 +78,7 @@ export default function SettingsScreen() {
     count?: number;
     protocol?: string;
     message: string;
+    wafChallenge?: WafChallengeDescriptor | null;
   } | null>(null);
   const [lastDiscoveryDiagnostics, setLastDiscoveryDiagnostics] =
     useState<ModelDiscoveryDiagnostics | null>(null);
@@ -76,6 +90,14 @@ export default function SettingsScreen() {
   const [activeSection, setActiveSection] = useState<'main' | 'beta'>('main');
   const [expandedProviderInfo, setExpandedProviderInfo] = useState<string | null>(null);
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
+  const [showDynamicProviderModal, setShowDynamicProviderModal] = useState<boolean>(false);
+  const [editingProviderProfile, setEditingProviderProfile] = useState<DynamicProviderProfile | null>(null);
+  const [pendingModelsWafChallenge, setPendingModelsWafChallenge] = useState<WafChallengeDescriptor | null>(null);
+
+  const effectiveProviders = useMemo(
+    () => getEffectiveProviders(settings),
+    [settings],
+  );
 
   const renderYellowHighlightedText = useCallback(
     (text: string, query: string, baseStyle: any) => {
@@ -125,8 +147,10 @@ export default function SettingsScreen() {
   }, [settings.customEndpoint]);
 
   const activeProviderConfig = useMemo(
-    () => AI_PROVIDERS.find(p => p.id === settings.selectedProvider) ?? AI_PROVIDERS[0],
-    [settings.selectedProvider],
+    () =>
+      effectiveProviders.find(p => p.id === settings.selectedProvider) ??
+      effectiveProviders[0],
+    [effectiveProviders, settings.selectedProvider],
   );
 
   const activeEndpointForProvider = useMemo(() => {
@@ -214,15 +238,15 @@ export default function SettingsScreen() {
 
   const filteredProviders = useMemo(() => {
     const q = providerSearchQuery.trim().toLowerCase();
-    if (!q) return AI_PROVIDERS;
-    return AI_PROVIDERS.filter(
+    if (!q) return effectiveProviders;
+    return effectiveProviders.filter(
       p =>
         p.name.toLowerCase().includes(q) ||
         p.id.toLowerCase().includes(q) ||
         p.protocol.toLowerCase().includes(q) ||
         (p.description || '').toLowerCase().includes(q),
     );
-  }, [providerSearchQuery]);
+  }, [effectiveProviders, providerSearchQuery]);
 
   const refreshProviderModels = useCallback(
     async (
@@ -232,7 +256,7 @@ export default function SettingsScreen() {
       customFormatOverride?: CustomProviderFormat | null,
     ) => {
       const targetProviderId = providerIdOverride ?? settings.selectedProvider;
-      const provConfig = AI_PROVIDERS.find(p => p.id === targetProviderId);
+      const provConfig = effectiveProviders.find(p => p.id === targetProviderId);
       if (!provConfig || provConfig.supportsModelDiscovery === false) {
         setModelsFetchStatus(null);
         return;
@@ -241,15 +265,17 @@ export default function SettingsScreen() {
       const activeCustomFmt =
         customFormatOverride !== undefined
           ? customFormatOverride
-          : settings.customFormat?.enabled
-            ? settings.customFormat
-            : null;
+          : targetProviderId === 'custom'
+            ? settings.customFormat?.enabled
+              ? settings.customFormat
+              : null
+            : profileToCustomFormat(provConfig);
 
       const ep = (
         endpointOverride ??
         (targetProviderId === 'custom'
           ? activeCustomFmt?.modelsUrl || settings.customEndpoint
-          : provConfig.baseUrl) ??
+          : provConfig.modelsUrl || provConfig.baseUrl) ??
         ''
       ).trim();
 
@@ -295,6 +321,7 @@ export default function SettingsScreen() {
         let rawList: any[] = [];
         let errorMsg = '';
         let detectedProto = resolvedProtocol;
+        let detectedWafChallenge: WafChallengeDescriptor | null = null;
 
         // For local Ollama / LM Studio / vLLM, try direct browser fetch first (works even on Netlify)
         if (isLocal) {
@@ -342,6 +369,7 @@ export default function SettingsScreen() {
 
         // Universal CORS-safe multi-protocol discovery & auto-probe via /api/models
         if (rawList.length === 0) {
+          const wafClearanceCookie = getWafClearanceForUrl(ep);
           const proxyRes = await fetch('/api/models', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -350,8 +378,11 @@ export default function SettingsScreen() {
               apiKey: apiKey === 'rork_builtin' ? '' : apiKey,
               protocol: explicitProtocol,
               autoProbe: true,
+              wafClearanceCookie: wafClearanceCookie || undefined,
+              alternateBaseUrls: provConfig.alternateBaseUrls,
               customFormat:
-                activeCustomFmt && (explicitProtocol === 'custom-format' || targetProviderId === 'custom')
+                activeCustomFmt &&
+                (explicitProtocol === 'custom-format' || targetProviderId === 'custom' || provConfig.isCustom)
                   ? activeCustomFmt
                   : undefined,
             }),
@@ -359,6 +390,9 @@ export default function SettingsScreen() {
           const data = await proxyRes.json().catch(() => ({ data: [] }));
           if (data?.diagnostics) {
             setLastDiscoveryDiagnostics(data.diagnostics as ModelDiscoveryDiagnostics);
+          }
+          if (data?.wafChallenge || data?.diagnostics?.wafChallenge) {
+            detectedWafChallenge = (data.wafChallenge || data.diagnostics.wafChallenge) as WafChallengeDescriptor;
           }
           if (data?.protocol) {
             detectedProto = data.protocol;
@@ -401,6 +435,7 @@ export default function SettingsScreen() {
             count: normalized.length,
             protocol: detectedProto,
             message: `Loaded ${normalized.length} live model${normalized.length === 1 ? '' : 's'} (${detectedProto})`,
+            wafChallenge: null,
           });
           if (targetProviderId === settings.selectedProvider) {
             const currentSelected = (settings.selectedModel || '').trim();
@@ -415,6 +450,7 @@ export default function SettingsScreen() {
           setModelsFetchStatus({
             ok: false,
             protocol: detectedProto,
+            wafChallenge: detectedWafChallenge,
             message:
               errorMsg ||
               'No live models returned. Verify your API key/endpoint or enter a Model ID manually.',
@@ -423,6 +459,7 @@ export default function SettingsScreen() {
       } catch (e: any) {
         setModelsFetchStatus({
           ok: false,
+          wafChallenge: null,
           message: e?.message || 'Could not fetch models from provider endpoint.',
         });
       } finally {
@@ -431,6 +468,7 @@ export default function SettingsScreen() {
     },
     [
       settings,
+      effectiveProviders,
       builtInLocalPlaceholderIds,
       updateSettings,
     ],
@@ -442,7 +480,7 @@ export default function SettingsScreen() {
     let active = true;
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     const provId = settings.selectedProvider;
-    const provConfig = AI_PROVIDERS.find(p => p.id === provId);
+    const provConfig = effectiveProviders.find(p => p.id === provId);
     if (!provConfig || provConfig.supportsModelDiscovery === false) {
       setModelsFetchStatus(null);
       return;
@@ -451,7 +489,9 @@ export default function SettingsScreen() {
     const canFetchWithoutKey =
       provId === 'openrouter' ||
       provId === 'ollama' ||
-      (provId === 'custom' && Boolean(settings.customEndpoint?.trim()));
+      provConfig.authType === 'none' ||
+      (provId === 'custom' && Boolean(settings.customEndpoint?.trim())) ||
+      Boolean(provConfig.isCustom && provConfig.baseUrl && isLocalEndpointUrl(provConfig.baseUrl));
     const hasKeyForDiscovery = Boolean(currentKeyValue && currentKeyValue !== 'rork_builtin');
 
     if (canFetchWithoutKey || hasKeyForDiscovery) {
@@ -472,6 +512,7 @@ export default function SettingsScreen() {
     settings.selectedProvider,
     settings.customEndpoint,
     settings.customProtocol,
+    effectiveProviders,
     currentKeyValue,
     refreshProviderModels,
   ]);
@@ -481,17 +522,99 @@ export default function SettingsScreen() {
   }, []);
 
   const handleProviderChange = useCallback((providerId: string) => {
-    const provider = AI_PROVIDERS.find(p => p.id === providerId);
-    if (provider && provider.models && provider.models.length > 0) {
+    const provider = effectiveProviders.find(p => p.id === providerId);
+    if (provider) {
+      const nextModel =
+        provider.models && provider.models.length > 0
+          ? provider.models[0].id
+          : settings.selectedModel || '';
       updateSettings({
         selectedProvider: providerId,
-        selectedModel: provider.models[0].id,
+        selectedModel: nextModel,
       });
     }
     setModelSearchQuery('');
     setModelsFetchStatus(null);
     setShowProviderPicker(false);
-  }, [updateSettings]);
+  }, [effectiveProviders, settings.selectedModel, updateSettings]);
+
+  const handleSaveDynamicProfiles = useCallback(
+    (
+      profiles: DynamicProviderProfile[],
+      options?: { detectedApiKey?: string; selectFirst?: boolean },
+    ) => {
+      if (!profiles.length) return;
+      let workingSettings = { ...settings };
+      let firstSaved: DynamicProviderProfile | null = null;
+
+      for (const draft of profiles) {
+        const { settingsPatch, profile } = upsertProviderProfileInSettings(workingSettings, draft);
+        workingSettings = { ...workingSettings, ...settingsPatch };
+        if (!firstSaved) firstSaved = profile;
+      }
+
+      if (firstSaved && options?.detectedApiKey) {
+        const keyPatch = buildProviderKeyUpdate(
+          workingSettings,
+          firstSaved.id,
+          options.detectedApiKey,
+        );
+        workingSettings = { ...workingSettings, ...keyPatch };
+      }
+
+      if (firstSaved && options?.selectFirst !== false) {
+        workingSettings = {
+          ...workingSettings,
+          selectedProvider: firstSaved.id,
+          selectedModel:
+            firstSaved.models?.[0]?.id ||
+            workingSettings.selectedModel ||
+            '',
+        };
+      }
+
+      updateSettings({
+        customProviders: workingSettings.customProviders,
+        disabledBuiltInProviderIds: workingSettings.disabledBuiltInProviderIds,
+        providerKeys: workingSettings.providerKeys,
+        selectedProvider: workingSettings.selectedProvider,
+        selectedModel: workingSettings.selectedModel,
+      });
+
+      setShowDynamicProviderModal(false);
+      setEditingProviderProfile(null);
+      setCopyFeedback(
+        profiles.length === 1
+          ? `Saved provider "${firstSaved?.name || 'Custom'}".`
+          : `Imported ${profiles.length} providers into registry.`,
+      );
+      setTimeout(() => setCopyFeedback(null), 2800);
+
+      if (firstSaved?.baseUrl) {
+        setTimeout(() => {
+          refreshProviderModels(
+            firstSaved!.id,
+            firstSaved!.modelsUrl || firstSaved!.baseUrl,
+            firstSaved!.protocol,
+            profileToCustomFormat(firstSaved!),
+          );
+        }, 180);
+      }
+    },
+    [settings, updateSettings, refreshProviderModels],
+  );
+
+  const handleDeleteProviderProfile = useCallback(
+    (providerId: string, providerName: string) => {
+      const patch = deleteProviderProfileFromSettings(settings, providerId);
+      if (Object.keys(patch).length > 0) {
+        updateSettings(patch);
+        setCopyFeedback(`Removed "${providerName}" from provider list.`);
+        setTimeout(() => setCopyFeedback(null), 2600);
+      }
+    },
+    [settings, updateSettings],
+  );
 
   const handleModelChange = useCallback((modelId: string) => {
     updateSettings({ selectedModel: modelId });
@@ -512,22 +635,23 @@ export default function SettingsScreen() {
 
   const configuredProviderCount = useMemo(() => {
     let count = 1; // Studio AI Free
-    for (const p of AI_PROVIDERS) {
+    for (const p of effectiveProviders) {
       if (p.id === 'rork') continue;
       if (p.id === 'custom') {
         if (settings.customEndpoint?.trim()) count++;
       } else if (p.id === 'ollama') {
         continue;
+      } else if (p.isCustom && (p.authType === 'none' || Boolean(p.baseUrl))) {
+        count++;
       } else if (getProviderApiKey(settings, p.id)) {
         count++;
       }
     }
     return count;
-  }, [settings]);
+  }, [effectiveProviders, settings]);
 
   return (
     <View style={{ flex: 1, backgroundColor: IDE.bg }}>
-      <SponsorBanner style={{ marginHorizontal: 16, marginTop: 16, marginBottom: 0 }} />
       {copyFeedback ? (
         <View
           style={{
@@ -551,12 +675,13 @@ export default function SettingsScreen() {
         </View>
       ) : null}
       <ScrollView
-      style={styles.container}
-      contentContainerStyle={styles.content}
-      keyboardShouldPersistTaps="handled"
-      keyboardDismissMode="interactive"
-      showsVerticalScrollIndicator={false}
-    >
+        style={styles.container}
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="interactive"
+        showsVerticalScrollIndicator={false}
+      >
+      <SponsorBanner style={{ marginBottom: 14 }} />
       <View style={styles.sectionTabs}>
         <TouchableOpacity
           style={[styles.sectionTab, activeSection === 'main' && styles.sectionTabActive]}
@@ -579,10 +704,36 @@ export default function SettingsScreen() {
         <>
           <View style={styles.section}>
             <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>AI PROVIDER</Text>
-              <View style={styles.providerCountBadge}>
-                <Text style={styles.providerCountText}>{configuredProviderCount} active</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>AI PROVIDER</Text>
+                <View style={styles.providerCountBadge}>
+                  <Text style={styles.providerCountText}>{configuredProviderCount} active</Text>
+                </View>
               </View>
+              <TouchableOpacity
+                onPress={() => {
+                  setEditingProviderProfile(null);
+                  setShowDynamicProviderModal(true);
+                }}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 5,
+                  minHeight: 36,
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: 8,
+                  backgroundColor: IDE.primary + '1A',
+                  borderWidth: 1,
+                  borderColor: IDE.primary + '55',
+                }}
+                activeOpacity={0.75}
+              >
+                <Plus size={13} color={IDE.primary} />
+                <Text style={{ fontSize: 11, fontWeight: '700', color: IDE.primary }}>
+                  Add / Import Provider
+                </Text>
+              </TouchableOpacity>
             </View>
 
             {/* "AI for Free" Shared Key Pool & Quota Floating Window Trigger */}
@@ -795,8 +946,10 @@ export default function SettingsScreen() {
                     borderColor: modelsFetchStatus.ok ? IDE.accent + '50' : IDE.warning + '60',
                     borderRadius: 8,
                     paddingHorizontal: 10,
-                    paddingVertical: 7,
-                    marginTop: 8,
+                    paddingVertical: 8,
+                    marginHorizontal: 12,
+                    marginBottom: 12,
+                    gap: 8,
                   }}
                 >
                   <Text
@@ -809,6 +962,27 @@ export default function SettingsScreen() {
                     {modelsFetchStatus.ok ? '✓ ' : '⚠ '}
                     {modelsFetchStatus.message}
                   </Text>
+                  {modelsFetchStatus.wafChallenge && (
+                    <TouchableOpacity
+                      onPress={() => setPendingModelsWafChallenge(modelsFetchStatus.wafChallenge || null)}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 6,
+                        minHeight: 40,
+                        paddingHorizontal: 12,
+                        borderRadius: 8,
+                        backgroundColor: IDE.warning,
+                      }}
+                      activeOpacity={0.8}
+                    >
+                      <ShieldAlert size={14} color="#000" />
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: '#000' }}>
+                        Solve Captcha / Verify & Retry
+                      </Text>
+                    </TouchableOpacity>
+                  )}
                 </View>
               )}
 
@@ -989,8 +1163,9 @@ export default function SettingsScreen() {
                         borderColor: modelsFetchStatus.ok ? IDE.accent + '50' : IDE.warning + '60',
                         borderRadius: 8,
                         paddingHorizontal: 10,
-                        paddingVertical: 7,
+                        paddingVertical: 8,
                         marginBottom: 8,
+                        gap: 8,
                       }}
                     >
                       <Text
@@ -1003,6 +1178,27 @@ export default function SettingsScreen() {
                         {modelsFetchStatus.ok ? '✓ ' : '⚠ '}
                         {modelsFetchStatus.message}
                       </Text>
+                      {modelsFetchStatus.wafChallenge && (
+                        <TouchableOpacity
+                          onPress={() => setPendingModelsWafChallenge(modelsFetchStatus.wafChallenge || null)}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 6,
+                            minHeight: 40,
+                            paddingHorizontal: 12,
+                            borderRadius: 8,
+                            backgroundColor: IDE.warning,
+                          }}
+                          activeOpacity={0.8}
+                        >
+                          <ShieldAlert size={14} color="#000" />
+                          <Text style={{ fontSize: 12, fontWeight: '800', color: '#000' }}>
+                            Solve Captcha / Verify & Retry
+                          </Text>
+                        </TouchableOpacity>
+                      )}
                     </View>
                   )}
 
@@ -1073,6 +1269,7 @@ export default function SettingsScreen() {
                     borderBottomWidth: 1,
                     borderBottomColor: IDE.border,
                     backgroundColor: IDE.bg,
+                    gap: 8,
                   }}
                 >
                   <TextInput
@@ -1082,21 +1279,45 @@ export default function SettingsScreen() {
                       borderColor: providerSearchQuery.trim() ? IDE.primary : IDE.border,
                       borderRadius: 8,
                       paddingHorizontal: 10,
-                      paddingVertical: 8,
+                      paddingVertical: 10,
                       color: IDE.text,
                       fontSize: 12,
                     }}
                     value={providerSearchQuery}
                     onChangeText={setProviderSearchQuery}
-                    placeholder={`Search ${AI_PROVIDERS.length} providers (OpenAI, Claude, Gemini, DeepSeek, Ollama...)`}
+                    placeholder={`Search ${effectiveProviders.length} providers (OpenAI, Claude, Gemini, Custom...)`}
                     placeholderTextColor={IDE.muted}
                     autoCapitalize="none"
                     autoCorrect={false}
                   />
+                  <TouchableOpacity
+                    onPress={() => {
+                      setEditingProviderProfile(null);
+                      setShowDynamicProviderModal(true);
+                    }}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 6,
+                      minHeight: 40,
+                      borderRadius: 8,
+                      backgroundColor: IDE.primary + '16',
+                      borderWidth: 1,
+                      borderColor: IDE.primary + '50',
+                    }}
+                    activeOpacity={0.75}
+                  >
+                    <Plus size={13} color={IDE.primary} />
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: IDE.primary }}>
+                      Add Custom Provider / Import JSON, models.dev, LiteLLM, or cURL
+                    </Text>
+                  </TouchableOpacity>
                 </View>
                 {filteredProviders.map(p => {
                   const isActive = settings.selectedProvider === p.id;
                   const isExpanded = expandedProviderInfo === p.id;
+                  const canEditOrDelete = p.id !== 'rork' && p.id !== 'custom';
                   return (
                     <View key={p.id} style={[styles.providerListItem, isActive && styles.providerListItemActive]}>
                       <TouchableOpacity
@@ -1114,8 +1335,22 @@ export default function SettingsScreen() {
                           <View style={styles.providerListInfo}>
                             <View style={styles.providerListNameRow}>
                               <Text style={[styles.providerListName, isActive && styles.providerListNameActive]}>
-                                {(p.name ?? '').replace(' ★ Kostenlos', '')}
+                                {p.name ?? p.id}
                               </Text>
+                              {p.isCustom && (
+                                <View
+                                  style={{
+                                    backgroundColor: IDE.primary + '22',
+                                    paddingHorizontal: 5,
+                                    paddingVertical: 1,
+                                    borderRadius: 4,
+                                  }}
+                                >
+                                  <Text style={{ fontSize: 9, fontWeight: '800', color: IDE.primary }}>
+                                    CUSTOM
+                                  </Text>
+                                </View>
+                              )}
                               {p.free && (
                                 <View style={styles.freePill}>
                                   <Text style={styles.freePillText}>FREE</Text>
@@ -1127,13 +1362,39 @@ export default function SettingsScreen() {
                             </Text>
                           </View>
                         </View>
-                        <TouchableOpacity
-                          onPress={() => setExpandedProviderInfo(isExpanded ? null : p.id)}
-                          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                          style={styles.providerInfoToggle}
-                        >
-                          <Info size={14} color={IDE.muted} />
-                        </TouchableOpacity>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+                          {canEditOrDelete && (
+                            <TouchableOpacity
+                              onPress={() => {
+                                setEditingProviderProfile(p);
+                                setShowDynamicProviderModal(true);
+                              }}
+                              hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                              style={styles.providerInfoToggle}
+                              accessibilityLabel={`Edit ${p.name}`}
+                            >
+                              <Pencil size={13} color={IDE.primary} />
+                            </TouchableOpacity>
+                          )}
+                          {p.isCustom && (
+                            <TouchableOpacity
+                              onPress={() => handleDeleteProviderProfile(p.id, p.name)}
+                              hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                              style={styles.providerInfoToggle}
+                              accessibilityLabel={`Delete ${p.name}`}
+                            >
+                              <Trash2 size={13} color={IDE.danger} />
+                            </TouchableOpacity>
+                          )}
+                          <TouchableOpacity
+                            onPress={() => setExpandedProviderInfo(isExpanded ? null : p.id)}
+                            hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                            style={styles.providerInfoToggle}
+                            accessibilityLabel={`Info for ${p.name}`}
+                          >
+                            <Info size={14} color={IDE.muted} />
+                          </TouchableOpacity>
+                        </View>
                       </TouchableOpacity>
 
                       {isExpanded && (
@@ -1298,7 +1559,7 @@ export default function SettingsScreen() {
               Configure backup keys for automatic fallback on rate limits.
             </Text>
 
-            {AI_PROVIDERS.filter(
+            {effectiveProviders.filter(
               p => p.id !== 'rork' && p.id !== 'custom' && p.id !== 'ollama' && p.id !== settings.selectedProvider,
             ).map(p => {
               const keyValue = getProviderApiKey(settings, p.id);
@@ -1306,7 +1567,7 @@ export default function SettingsScreen() {
                 <View key={p.id} style={styles.extraKeyCard}>
                   <View style={styles.extraKeyHeader}>
                     <View style={styles.extraKeyLeft}>
-                      <Text style={styles.extraKeyName}>{(p.name ?? '').replace(' ★ Kostenlos', '')}</Text>
+                      <Text style={styles.extraKeyName}>{p.name ?? p.id}</Text>
                       {p.free && <View style={styles.freePillSm}><Text style={styles.freePillSmText}>FREE</Text></View>}
                     </View>
                     {keyValue ? (
@@ -1677,6 +1938,38 @@ export default function SettingsScreen() {
         <Text style={styles.footerSubtext}>Autonomous AI Software Engineering Workspace & Multi-Agent IDE</Text>
       </View>
     </ScrollView>
+
+      <DynamicProviderModal
+        visible={showDynamicProviderModal}
+        editingProfile={editingProviderProfile}
+        existingIds={effectiveProviders.map(p => p.id)}
+        onClose={() => {
+          setShowDynamicProviderModal(false);
+          setEditingProviderProfile(null);
+        }}
+        onSaveProfiles={handleSaveDynamicProfiles}
+        onNotify={(msg) => {
+          setCopyFeedback(msg);
+          setTimeout(() => setCopyFeedback(null), 2600);
+        }}
+      />
+
+      <WafChallengeModal
+        visible={Boolean(pendingModelsWafChallenge)}
+        challenge={pendingModelsWafChallenge}
+        onClose={() => setPendingModelsWafChallenge(null)}
+        onVerifiedRetry={async (opts) => {
+          const overrideUrl = opts?.alternateBaseUrl;
+          setPendingModelsWafChallenge(null);
+          if (overrideUrl && settings.selectedProvider === 'custom') {
+            updateSettings({ customEndpoint: overrideUrl });
+          }
+          await refreshProviderModels(
+            settings.selectedProvider,
+            overrideUrl || activeEndpointForProvider,
+          );
+        }}
+      />
     </View>
   );
 }
@@ -1923,6 +2216,7 @@ const styles = StyleSheet.create({
   },
   changeProviderBtn: {
     flex: 1,
+    minHeight: 44,
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
@@ -1940,6 +2234,7 @@ const styles = StyleSheet.create({
   },
   modelSelectBtn: {
     flex: 1,
+    minHeight: 44,
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, Modal, TouchableOpacity, StyleSheet, Platform, Linking } from 'react-native';
+import { View, Text, Modal, TouchableOpacity, StyleSheet, Platform, Linking, ScrollView } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { Heart, X, ExternalLink } from 'lucide-react-native';
 import { IDE } from '@/constants/colors';
@@ -17,19 +17,21 @@ function SponsorButtonEmbed() {
           Linking.openURL(SPONSOR_URL).catch(() => {});
         }}
         activeOpacity={0.75}
+        accessibilityRole="link"
+        accessibilityLabel="Support EZdev on GitHub Sponsors"
       >
-        <Heart size={14} color="#db61a2" />
+        <Heart size={15} color="#db61a2" />
         <Text style={styles.webSponsorBtnText}>Sponsor</Text>
-        <ExternalLink size={11} color={IDE.muted} />
+        <ExternalLink size={12} color={IDE.muted} />
       </TouchableOpacity>
     );
   }
 
   return (
-    <View style={{ height: 32, width: 114, overflow: 'hidden', borderRadius: 6 }}>
+    <View style={{ height: 36, width: 120, overflow: 'hidden', borderRadius: 8 }}>
       <WebView
         source={{ uri: SPONSOR_BUTTON_URL }}
-        style={{ height: 32, width: 114, backgroundColor: 'transparent' }}
+        style={{ height: 36, width: 120, backgroundColor: 'transparent' }}
         scrollEnabled={false}
       />
     </View>
@@ -44,14 +46,14 @@ export default function SponsorBanner({ style }: { style?: any }) {
   }
 
   return (
-    <View style={[{ marginVertical: 12, padding: 12, backgroundColor: IDE.surface, borderRadius: 8, borderWidth: 1, borderColor: IDE.border }, style]}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
-        <Heart size={16} color={IDE.primary} style={{ marginRight: 8 }} />
-        <Text style={{ color: IDE.text, fontWeight: '600', fontSize: 14 }}>Support EZdev!</Text>
+    <View style={[styles.bannerCard, style]}>
+      <View style={styles.bannerHeader}>
+        <Heart size={16} color={IDE.primary} />
+        <Text style={styles.bannerTitle}>Support EZdev</Text>
       </View>
-      <Text style={{ color: IDE.muted, fontSize: 13, marginBottom: 8, lineHeight: 18 }}>
-        A little support would be great! Schau doch mal bei unserem Sponsor-Programm vorbei oder kontaktiere uns unter EZdev-info@proton.me für Feedback und Ideen.
-        You can hide this message in the settings, but we would be happy if you wrote to us or followed us at least once!
+      <Text style={styles.bannerBody}>
+        A little support goes a long way. Explore our sponsor program or reach out at
+        EZdev-info@proton.me with feedback and ideas. You can hide this banner anytime in Settings.
       </Text>
       <SponsorButtonEmbed />
     </View>
@@ -79,39 +81,45 @@ export function SponsorOverlay() {
   }, [showSponsorModal]);
 
   return (
-    <Modal visible={showSponsorModal} transparent animationType="fade">
+    <Modal visible={showSponsorModal} transparent animationType="fade" onRequestClose={() => { if (countdown === 0) closeSponsorModal(); }}>
       <View style={styles.overlay}>
         <View style={styles.container}>
           <TouchableOpacity
-            style={[styles.closeButton, countdown > 0 && { opacity: 0.5 }]}
+            style={[styles.closeButton, countdown > 0 && { opacity: 0.6 }]}
             onPress={() => {
               if (countdown === 0) closeSponsorModal();
             }}
             activeOpacity={0.7}
             disabled={countdown > 0}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityLabel="Close sponsor dialog"
           >
             {countdown > 0 ? (
-              <Text style={{ color: IDE.muted, fontSize: 12, fontWeight: '600' }}>In {countdown}s</Text>
+              <Text style={styles.countdownText}>In {countdown}s</Text>
             ) : (
               <X size={20} color={IDE.muted} />
             )}
           </TouchableOpacity>
-          <View style={styles.header}>
-            <Heart size={28} color={IDE.primary} style={{ marginRight: 12 }} />
-            <Text style={styles.title}>Support EZdev!</Text>
-          </View>
-          <Text style={styles.bodyText}>
-            We put a lot of time and love into the development of Dev0. In order to continue offering the project free of charge and open-source, we rely on your support!
-          </Text>
-          <Text style={styles.bodyText}>
-            Every contribution, no matter how small, helps us to cover server costs and integrate new AI models. Take a look at our sponsor program or write to us for feedback at EZdev-info@proton.me.
-          </Text>
-          <Text style={styles.bodyTextSmall}>
-            You can disable this popup at any time in the settings.
-          </Text>
-          <View style={styles.buttonContainer}>
-            <SponsorButtonEmbed />
-          </View>
+          <ScrollView contentContainerStyle={styles.modalScrollContent} showsVerticalScrollIndicator={false}>
+            <View style={styles.header}>
+              <Heart size={24} color={IDE.primary} />
+              <Text style={styles.title}>Support EZdev</Text>
+            </View>
+            <Text style={styles.bodyText}>
+              We invest significant time and care into building Dev0. To keep the workspace free and
+              open-source, we rely on community support.
+            </Text>
+            <Text style={styles.bodyText}>
+              Every contribution helps cover infrastructure costs and expand multi-provider support.
+              Visit our sponsor page or share feedback at EZdev-info@proton.me.
+            </Text>
+            <Text style={styles.bodyTextSmall}>
+              You can disable this popup at any time in Settings.
+            </Text>
+            <View style={styles.buttonContainer}>
+              <SponsorButtonEmbed />
+            </View>
+          </ScrollView>
         </View>
       </View>
     </Modal>
@@ -119,75 +127,116 @@ export function SponsorOverlay() {
 }
 
 const styles = StyleSheet.create({
+  bannerCard: {
+    marginVertical: 12,
+    padding: 16,
+    backgroundColor: IDE.surface,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: IDE.border,
+    gap: 10,
+  },
+  bannerHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  bannerTitle: {
+    color: IDE.text,
+    fontWeight: '700',
+    fontSize: 15,
+  },
+  bannerBody: {
+    color: IDE.textSecondary,
+    fontSize: 13,
+    lineHeight: 20,
+  },
   overlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.6)',
+    backgroundColor: 'rgba(2, 6, 23, 0.72)',
     justifyContent: 'center',
     alignItems: 'center',
-    padding: 20,
+    padding: 16,
   },
   container: {
     backgroundColor: IDE.surface,
     borderRadius: 16,
-    padding: 24,
+    padding: 20,
     width: '100%',
-    maxWidth: 400,
+    maxWidth: 420,
+    maxHeight: '88%',
     borderWidth: 1,
     borderColor: IDE.border,
     position: 'relative',
   },
+  modalScrollContent: {
+    paddingTop: 8,
+  },
   closeButton: {
     position: 'absolute',
-    top: 16,
-    right: 16,
+    top: 12,
+    right: 12,
     zIndex: 10,
-    padding: 4,
+    minWidth: 44,
+    minHeight: 44,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: IDE.bg,
+    borderWidth: 1,
+    borderColor: IDE.border,
+  },
+  countdownText: {
+    color: IDE.muted,
+    fontSize: 12,
+    fontWeight: '700',
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 16,
+    gap: 10,
+    marginBottom: 14,
+    paddingRight: 52,
   },
   title: {
     color: IDE.text,
     fontSize: 20,
-    fontWeight: 'bold',
+    fontWeight: '700',
   },
   bodyText: {
     color: IDE.textSecondary,
-    fontSize: 15,
-    lineHeight: 22,
-    marginBottom: 16,
+    fontSize: 14,
+    lineHeight: 21,
+    marginBottom: 14,
   },
   bodyTextSmall: {
     color: IDE.muted,
     fontSize: 12,
-    lineHeight: 16,
-    marginBottom: 24,
+    lineHeight: 17,
+    marginBottom: 20,
   },
   buttonContainer: {
-    minHeight: 36,
-    overflow: 'hidden',
-    borderRadius: 6,
+    minHeight: 44,
     alignSelf: 'center',
   },
   webSponsorBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    minHeight: 36,
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    minHeight: 44,
     alignSelf: 'flex-start',
     backgroundColor: IDE.bg,
     borderWidth: 1,
     borderColor: IDE.border,
-    borderRadius: 8,
+    borderRadius: 10,
   },
   webSponsorBtnText: {
     color: IDE.text,
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '600',
   },
 });

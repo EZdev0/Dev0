@@ -124,6 +124,36 @@ export interface CustomProviderFormat {
   modelNameField?: string;
 }
 
+export interface DynamicProviderProfile {
+  id: string;
+  name: string;
+  protocol: AIProtocolType;
+  baseUrl?: string;
+  alternateBaseUrls?: string[];
+  modelsUrl?: string;
+  docsUrl?: string;
+  pricing?: string;
+  description?: string;
+  keyPlaceholder?: string;
+  preferProxyOnWeb?: boolean;
+  supportsModelDiscovery?: boolean;
+  models: { id: string; name: string }[];
+  free?: boolean;
+  keyHint?: string;
+  authType?: CustomAuthType;
+  authHeaderName?: string;
+  authPrefix?: string;
+  extraHeaders?: Record<string, string>;
+  requestBodyTemplate?: string;
+  responseTextPath?: string;
+  modelsResponsePath?: string;
+  modelIdField?: string;
+  modelNameField?: string;
+  isCustom?: boolean;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
 export interface AppSettings {
   openaiKey: string;
   anthropicKey: string;
@@ -135,6 +165,8 @@ export interface AppSettings {
   customKey: string;
   customProtocol?: AIProtocolType;
   customFormat?: CustomProviderFormat | null;
+  customProviders?: DynamicProviderProfile[];
+  disabledBuiltInProviderIds?: string[];
   providerKeys?: Record<string, string>;
   selectedProvider: string;
   selectedModel: string;

@@ -35,6 +35,10 @@ import {
   safeServerFetch,
   validateOutboundUrl,
 } from '@/utils/url-safety';
+import {
+  buildWafChallengeDescriptor,
+  sanitizeWafCookieHeader,
+} from '@/utils/waf-session';
 
 const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024; // 2 MB cap
 const STANDARD_ALLOWED_EXTRA_HEADERS = new Set([
@@ -215,6 +219,16 @@ export async function POST(req: Request): Promise<Response> {
       parsed?.customAuth && typeof parsed.customAuth === 'object' ? parsed.customAuth : undefined,
     );
 
+    // Optional ephemeral host-scoped WAF clearance cookie (strictly validated; stripped on any redirect hop)
+    const wafClearanceCookie = sanitizeWafCookieHeader(parsed?.wafClearanceCookie);
+    if (wafClearanceCookie) {
+      headers.Cookie = wafClearanceCookie;
+    }
+
+    const alternateBaseUrls = Array.isArray(parsed?.alternateBaseUrls)
+      ? parsed.alternateBaseUrls.map((u: any) => String(u || '').trim()).filter(Boolean)
+      : [];
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), diagnosticMode ? 25000 : 110000);
 
@@ -235,6 +249,18 @@ export async function POST(req: Request): Promise<Response> {
       const latencyMs = Date.now() - started;
       const wafCheck = detectHtmlOrWafChallenge(responseText, contentType);
 
+      const wafDescriptor =
+        wafCheck.isHtml || wafCheck.isWafChallenge
+          ? buildWafChallengeDescriptor({
+              targetUrl: safety.normalizedUrl,
+              vendor: wafCheck.vendor,
+              message: wafCheck.message,
+              isHtml: wafCheck.isHtml,
+              isWafChallenge: wafCheck.isWafChallenge,
+              alternateBaseUrls,
+            })
+          : null;
+
       if (diagnosticMode) {
         let parsedJson: any = null;
         if (!wafCheck.isHtml && !wafCheck.isWafChallenge) {
@@ -253,7 +279,7 @@ export async function POST(req: Request): Promise<Response> {
             protocol: resolvedProtocol,
             authHeaderUsed,
             contentType,
-            wafChallenge: wafCheck,
+            wafChallenge: wafDescriptor || wafCheck,
             rawPreview: redactSecretsForDiagnostics(responseText.slice(0, 1200), apiKey),
             parsedJson,
           },
@@ -270,6 +296,7 @@ export async function POST(req: Request): Promise<Response> {
                 `Upstream returned HTML (${wafCheck.vendor || 'WAF/Webpage'}) instead of JSON.`,
               code: 'WAF_CHALLENGE_BLOCKED',
               vendor: wafCheck.vendor,
+              wafChallenge: wafDescriptor,
             },
           },
           { status: 502, headers: NO_STORE_HEADERS },

@@ -165,6 +165,11 @@ export function redactSecretsForDiagnostics(text: string, apiKey?: string): stri
   }
   safe = safe
     .replace(/(Bearer\s+)[A-Za-z0-9._\-+/=]{8,}/gi, '$1•••REDACTED•••')
+    .replace(/(Cookie\s*:\s*)[^\r\n]+/gi, '$1•••REDACTED•••')
+    .replace(
+      /\b((?:acw_sc__v2|cf_clearance|aws-waf-token|__cf_bm|aliyun_waf_[a-z0-9_]+)\s*=\s*)[^;\s"'<>]+/gi,
+      '$1•••REDACTED•••',
+    )
     .replace(/\b(sk-[A-Za-z0-9_-]{10,}|gsk_[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{15,}|nvapi-[A-Za-z0-9_-]{10,}|hf_[A-Za-z0-9_-]{10,})\b/g, '•••REDACTED•••');
   return safe;
 }

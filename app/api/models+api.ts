@@ -36,6 +36,11 @@ import {
   safeServerFetch,
   validateOutboundUrl,
 } from '@/utils/url-safety';
+import {
+  buildWafChallengeDescriptor,
+  sanitizeWafCookieHeader,
+  WafChallengeDescriptor,
+} from '@/utils/waf-session';
 
 const NO_STORE_HEADERS = {
   'Cache-Control': 'no-store',
@@ -73,11 +78,18 @@ function defaultAuthTypeForProtocol(protocol: ResolvedProtocolType): CustomAuthT
   return 'bearer';
 }
 
-function buildProbeHeaders(spec: ProbeSpec, apiKey: string): { headers: Record<string, string>; authStyle: string } {
+function buildProbeHeaders(
+  spec: ProbeSpec,
+  apiKey: string,
+  wafClearanceCookie?: string | null,
+): { headers: Record<string, string>; authStyle: string } {
   const headers: Record<string, string> = {
     Accept: 'application/json',
     ...sanitizeExtraHeaders(spec.extraHeaders),
   };
+  if (wafClearanceCookie) {
+    headers.Cookie = wafClearanceCookie;
+  }
   const cleanKey = apiKey && apiKey !== 'rork_builtin' ? apiKey : '';
 
   if (spec.protocol === 'anthropic' || spec.authType === 'x-api-key') {
@@ -144,12 +156,14 @@ async function runSingleProbe(
   spec: ProbeSpec,
   apiKey: string,
   signal: AbortSignal,
+  wafClearanceCookie?: string | null,
 ): Promise<{
   ok: boolean;
   status: number;
   data: NormalizedDiscoveredModel[];
   attempt: ModelProbeAttempt;
   rawPreview?: string;
+  wafChallenge?: WafChallengeDescriptor;
 }> {
   const started = Date.now();
   const urlCheck = validateOutboundUrl(spec.url, { allowLocalLlmPorts: true });
@@ -172,7 +186,7 @@ async function runSingleProbe(
     };
   }
 
-  const { headers, authStyle } = buildProbeHeaders(spec, apiKey);
+  const { headers, authStyle } = buildProbeHeaders(spec, apiKey, wafClearanceCookie);
 
   try {
     const upstream = await safeServerFetch(
@@ -214,11 +228,19 @@ async function runSingleProbe(
     }
 
     if (wafCheck.isWafChallenge || wafCheck.isHtml) {
+      const wafChallenge = buildWafChallengeDescriptor({
+        targetUrl: urlCheck.normalizedUrl,
+        vendor: wafCheck.vendor,
+        message: wafCheck.message,
+        isHtml: wafCheck.isHtml,
+        isWafChallenge: wafCheck.isWafChallenge,
+      });
       return {
         ok: false,
         status: upstream.status,
         data: [],
         rawPreview: redactedPreview,
+        wafChallenge,
         attempt: {
           url: urlCheck.normalizedUrl,
           protocol: spec.protocol,
@@ -311,6 +333,10 @@ export async function POST(req: Request): Promise<Response> {
     const customFormat =
       body?.customFormat && typeof body.customFormat === 'object' ? body.customFormat : null;
     const autoProbe = body?.autoProbe !== false;
+    const wafClearanceCookie = sanitizeWafCookieHeader(body?.wafClearanceCookie);
+    const alternateBaseUrls = Array.isArray(body?.alternateBaseUrls)
+      ? body.alternateBaseUrls.map((u: any) => String(u || '').trim()).filter(Boolean)
+      : [];
 
     const effectiveEndpoint =
       rawProtocol === 'custom-format' && customFormat?.modelsUrl
@@ -441,13 +467,20 @@ export async function POST(req: Request): Promise<Response> {
     let lastRawPreview = '';
     let lastErrorStatus = 200;
     let lastErrorMessage = '';
+    let detectedWafChallenge: WafChallengeDescriptor | undefined;
 
     try {
       // Cap total attempts at 5 so auto-probing always stays fast (< 3s typical)
       for (const spec of probeQueue.slice(0, 5)) {
-        const res = await runSingleProbe(spec, apiKey, controller.signal);
+        const res = await runSingleProbe(spec, apiKey, controller.signal, wafClearanceCookie);
         attempts.push(res.attempt);
         if (res.rawPreview) lastRawPreview = res.rawPreview;
+        if (res.wafChallenge && !detectedWafChallenge) {
+          detectedWafChallenge = {
+            ...res.wafChallenge,
+            suggestedAlternateUrls: alternateBaseUrls,
+          };
+        }
 
         if (res.ok && res.data.length > 0) {
           return Response.json(
@@ -481,12 +514,14 @@ export async function POST(req: Request): Promise<Response> {
           modelsUrl: urlCheck.normalizedUrl,
           protocol: resolvedProtocol,
           error: lastErrorMessage || hint,
+          ...(detectedWafChallenge ? { wafChallenge: detectedWafChallenge } : {}),
           diagnostics: {
             attempts,
             detectedProtocol: resolvedProtocol,
             detectedModelsUrl: urlCheck.normalizedUrl,
             hint,
             rawPreview: lastRawPreview || undefined,
+            ...(detectedWafChallenge ? { wafChallenge: detectedWafChallenge } : {}),
           },
         },
         { status: 200, headers: NO_STORE_HEADERS },

@@ -597,13 +597,15 @@ export async function safeServerFetch(
       throw new Error(`Blocked redirect target: ${nextCheck.reason || 'unsafe URL'}`);
     }
 
-    // Strip sensitive credentials if redirect crosses origin
+    // Strip sensitive credentials on redirect hops:
+    // - Always strip Cookie on any redirect hop so host-scoped WAF clearance never leaks across redirects.
+    // - Strip Authorization whenever crossing origins.
     const prevOrigin = new URL(currentUrl).origin;
     const nextOrigin = new URL(nextCheck.normalizedUrl).origin;
     const nextHeaders = new Headers(currentInit.headers || {});
+    nextHeaders.delete('cookie');
     if (prevOrigin !== nextOrigin) {
       nextHeaders.delete('authorization');
-      nextHeaders.delete('cookie');
     }
 
     const method = (currentInit.method || 'GET').toUpperCase();
