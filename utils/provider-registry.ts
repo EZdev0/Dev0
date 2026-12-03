@@ -25,6 +25,7 @@ import {
   detectEndpointProtocol,
   resolveProviderChatUrl,
   resolveProviderModelsUrl,
+  resolveRelativeProviderUrl,
 } from '@/utils/url-safety';
 
 const ALLOWED_PROTOCOLS = new Set<AIProtocolType>([
@@ -193,6 +194,15 @@ export function normalizeProviderProfile(
         .slice(0, 200)
     : [];
 
+  const rawModelsUrl = String(draft.modelsUrl || '').trim();
+  const resolvedModelsUrl = rawModelsUrl
+    ? resolveRelativeProviderUrl(baseUrl, rawModelsUrl)
+    : undefined;
+
+  const reasoningVariants = Array.isArray(draft.reasoningVariants)
+    ? [...new Set(draft.reasoningVariants.map(v => String(v || '').trim().toLowerCase()).filter(Boolean))].slice(0, 8)
+    : undefined;
+
   const now = Date.now();
   return {
     id,
@@ -200,7 +210,7 @@ export function normalizeProviderProfile(
     protocol,
     baseUrl,
     alternateBaseUrls,
-    modelsUrl: String(draft.modelsUrl || '').trim() || undefined,
+    modelsUrl: resolvedModelsUrl,
     docsUrl: String(draft.docsUrl || '').trim() || undefined,
     pricing: String(draft.pricing || 'Custom').trim().slice(0, 40),
     description:
@@ -225,6 +235,8 @@ export function normalizeProviderProfile(
     modelsResponsePath: draft.modelsResponsePath,
     modelIdField: draft.modelIdField,
     modelNameField: draft.modelNameField,
+    ...(typeof draft.storeResponses === 'boolean' ? { storeResponses: draft.storeResponses } : {}),
+    ...(reasoningVariants && reasoningVariants.length > 0 ? { reasoningVariants } : {}),
     isCustom: draft.isCustom !== false,
     createdAt: draft.createdAt || now,
     updatedAt: now,
@@ -251,6 +263,10 @@ export function profileToCustomFormat(profile: DynamicProviderProfile): CustomPr
   );
   const preset = CUSTOM_FORMAT_PRESETS[detectedProto] || CUSTOM_FORMAT_PRESETS['openai-chat'];
 
+  const resolvedModelsUrl = profile.modelsUrl
+    ? resolveRelativeProviderUrl(profile.baseUrl, profile.modelsUrl)
+    : resolveProviderModelsUrl(profile.baseUrl, detectedProto);
+
   return {
     enabled: true,
     name: profile.name,
@@ -258,7 +274,7 @@ export function profileToCustomFormat(profile: DynamicProviderProfile): CustomPr
       profile.protocol === 'custom-format'
         ? profile.baseUrl
         : resolveProviderChatUrl(profile.baseUrl, detectedProto),
-    modelsUrl: profile.modelsUrl || resolveProviderModelsUrl(profile.baseUrl, detectedProto),
+    modelsUrl: resolvedModelsUrl,
     method: 'POST',
     authType: profile.authType || preset.authType,
     authHeaderName: profile.authHeaderName || preset.authHeaderName,
@@ -341,11 +357,30 @@ export interface OpenCatalogImportResult {
   sourceKind:
     | 'dev0-profile'
     | 'dev0-profile-list'
+    | 'opencode-config'
+    | 'codex-toml'
     | 'models-dev-catalog'
     | 'litellm-config'
     | 'script-adapter';
   warnings: string[];
   error?: string;
+}
+
+function isPlaceholderConfigSecret(val: string): boolean {
+  const clean = String(val || '').trim();
+  const lower = clean.toLowerCase();
+  return (
+    !clean ||
+    /^\{env:[^}]+\}$/i.test(clean) ||
+    lower.includes('your_') ||
+    lower.includes('your-') ||
+    lower.includes('api_key') ||
+    lower.includes('apikey') ||
+    lower.includes('$') ||
+    lower.includes('<') ||
+    lower.includes('xxx') ||
+    lower === 'sk-...'
+  );
 }
 
 /**
@@ -403,6 +438,100 @@ export function importProvidersFromAnySource(
       }
 
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        // A2. OpenCode config (`opencode.json`: `{ provider: { <key>: { npm, name, options: { baseURL, apiKey }, models: { ... } } } }`)
+        if (parsed.provider && typeof parsed.provider === 'object' && !Array.isArray(parsed.provider)) {
+          const openCodeProfiles: DynamicProviderProfile[] = [];
+          let detectedApiKey: string | undefined;
+
+          for (const [provKey, rawEntry] of Object.entries(parsed.provider)) {
+            if (openCodeProfiles.length >= 30) break;
+            if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue;
+            const entry = rawEntry as Record<string, any>;
+            const opts = (entry.options && typeof entry.options === 'object' ? entry.options : {}) as Record<string, any>;
+            const rawBase = String(
+              opts.baseURL || opts.baseUrl || opts.base_url || entry.baseURL || entry.baseUrl || entry.api || '',
+            ).trim();
+            if (!rawBase || !/^https?:\/\//i.test(rawBase)) continue;
+
+            const rawKey = String(opts.apiKey || opts.api_key || entry.apiKey || '').trim();
+            if (rawKey && !isPlaceholderConfigSecret(rawKey) && !detectedApiKey) {
+              detectedApiKey = rawKey;
+            }
+
+            const modelsList: { id: string; name: string }[] = [];
+            let inferredStoreResponses: boolean | undefined =
+              typeof opts.store === 'boolean' ? opts.store : undefined;
+            const variantSet = new Set<string>();
+
+            if (entry.models && typeof entry.models === 'object' && !Array.isArray(entry.models)) {
+              for (const [mId, mObj] of Object.entries(entry.models)) {
+                if (modelsList.length >= 80) break;
+                const mRec = (mObj && typeof mObj === 'object' ? mObj : {}) as Record<string, any>;
+                const mName = typeof mRec.name === 'string' && mRec.name.trim() ? mRec.name.trim() : mId;
+                modelsList.push({ id: mId, name: mName });
+                if (mRec.options && typeof mRec.options.store === 'boolean' && inferredStoreResponses === undefined) {
+                  inferredStoreResponses = mRec.options.store;
+                }
+                if (mRec.variants && typeof mRec.variants === 'object') {
+                  for (const vk of Object.keys(mRec.variants)) {
+                    variantSet.add(vk.toLowerCase());
+                  }
+                }
+              }
+            }
+
+            const npmPkg = String(entry.npm || '').toLowerCase();
+            let inferredProtocol: AIProtocolType;
+            if (npmPkg.includes('anthropic')) {
+              inferredProtocol = 'anthropic';
+            } else if (npmPkg.includes('google') || npmPkg.includes('gemini')) {
+              inferredProtocol = 'gemini';
+            } else if (
+              inferredStoreResponses === false ||
+              /\/responses$/i.test(rawBase) ||
+              (npmPkg === '@ai-sdk/openai' && !/\/chat\/completions$/i.test(rawBase))
+            ) {
+              inferredProtocol = 'openai-responses';
+            } else {
+              inferredProtocol = detectEndpointProtocol(rawBase, 'auto');
+            }
+
+            const hostName = (() => {
+              try {
+                return new URL(rawBase).hostname;
+              } catch {
+                return provKey;
+              }
+            })();
+
+            openCodeProfiles.push(
+              normalizeProviderProfile(
+                {
+                  name: String(entry.name || `${hostName} (${provKey})`).trim(),
+                  baseUrl: rawBase,
+                  protocol: inferredProtocol,
+                  models: modelsList,
+                  storeResponses: inferredStoreResponses,
+                  reasoningVariants: variantSet.size > 0 ? Array.from(variantSet) : undefined,
+                  description: `Imported from opencode.json (${inferredProtocol}, ${modelsList.length} model${modelsList.length === 1 ? '' : 's'})`,
+                  isCustom: true,
+                },
+                [...existingIds, ...openCodeProfiles.map(p => p.id)],
+              ),
+            );
+          }
+
+          if (openCodeProfiles.length > 0) {
+            return {
+              ok: true,
+              profiles: openCodeProfiles,
+              detectedApiKey,
+              sourceKind: 'opencode-config',
+              warnings: [],
+            };
+          }
+        }
+
         // B. LiteLLM `model_list` JSON format
         if (Array.isArray(parsed.model_list) && parsed.model_list.length > 0) {
           const groupedByBase = new Map<string, { name: string; models: { id: string; name: string }[] }>();
@@ -513,7 +642,70 @@ export function importProvidersFromAnySource(
         }
       }
     } catch {
-      // Fall through to cURL/JS/Python/URL parser
+      // Fall through to TOML or cURL/JS/Python/URL parser
+    }
+  }
+
+  // E. Codex CLI / TOML config parser (`base_url = "..."`, `wire_api = "responses"`, `[model_providers.*]`)
+  const looksLikeCodexToml =
+    /(?:^|\n)\s*(?:wire_api|base_url|model_provider|model_reasoning_effort|\[model_providers\.)/i.test(trimmed) &&
+    !/(^|\n)\s*curl\s+/i.test(trimmed);
+
+  if (looksLikeCodexToml) {
+    const baseUrlMatch = trimmed.match(/(?:^|\n)\s*base_url\s*=\s*['"](https?:\/\/[^'"]+)['"]/i);
+    if (baseUrlMatch && baseUrlMatch[1]) {
+      const baseUrl = baseUrlMatch[1].trim();
+      const wireApiMatch = trimmed.match(/(?:^|\n)\s*wire_api\s*=\s*['"]([^'"]+)['"]/i);
+      const nameMatch =
+        trimmed.match(/(?:^|\n)\s*name\s*=\s*['"]([^'"]+)['"]/i) ||
+        trimmed.match(/\[model_providers\.([^\]]+)\]/i);
+      const modelMatch = trimmed.match(/(?:^|\n)\s*model\s*=\s*['"]([^'"]+)['"]/i);
+      const reasoningMatch = trimmed.match(/(?:^|\n)\s*model_reasoning_effort\s*=\s*['"]([^'"]+)['"]/i);
+      const apiKeyMatch = trimmed.match(/(?:^|\n)\s*(?:api_key|bearer_token)\s*=\s*['"]([^'"]+)['"]/i);
+
+      const wireApi = (wireApiMatch?.[1] || '').trim().toLowerCase();
+      const protocol: AIProtocolType =
+        wireApi === 'responses'
+          ? 'openai-responses'
+          : wireApi === 'chat'
+            ? 'openai-chat'
+            : detectEndpointProtocol(baseUrl, 'auto');
+
+      const hostName = (() => {
+        try {
+          return new URL(baseUrl).hostname;
+        } catch {
+          return 'Codex Gateway';
+        }
+      })();
+      const detectedApiKey =
+        apiKeyMatch?.[1] && !isPlaceholderConfigSecret(apiKeyMatch[1])
+          ? apiKeyMatch[1].trim()
+          : undefined;
+
+      const profile = normalizeProviderProfile(
+        {
+          name: (nameMatch?.[1] || hostName).trim(),
+          baseUrl,
+          protocol,
+          storeResponses: protocol === 'openai-responses' ? false : undefined,
+          reasoningVariants: reasoningMatch?.[1] ? [reasoningMatch[1].trim().toLowerCase()] : undefined,
+          models: modelMatch?.[1]
+            ? [{ id: modelMatch[1].trim(), name: modelMatch[1].trim() }]
+            : [],
+          description: `Imported from Codex TOML (${protocol})`,
+          isCustom: true,
+        },
+        existingIds,
+      );
+
+      return {
+        ok: true,
+        profiles: [profile],
+        detectedApiKey,
+        sourceKind: 'codex-toml',
+        warnings: [],
+      };
     }
   }
 

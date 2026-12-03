@@ -4,6 +4,7 @@ import {
   Platform,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   TouchableOpacity,
@@ -15,6 +16,7 @@ import {
   Download,
   FileCode2,
   Plus,
+  RotateCcw,
   Upload,
   X,
 } from 'lucide-react-native';
@@ -29,6 +31,7 @@ import {
   exportProviderProfileJson,
   importProvidersFromAnySource,
 } from '@/utils/provider-registry';
+import { resolveRelativeProviderUrl } from '@/utils/url-safety';
 
 interface DynamicProviderModalProps {
   visible: boolean;
@@ -81,6 +84,7 @@ export default function DynamicProviderModal({
   const [defaultModel, setDefaultModel] = useState('');
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [description, setDescription] = useState('');
+  const [statelessResponses, setStatelessResponses] = useState(true);
 
   // Import tab state
   const [importText, setImportText] = useState('');
@@ -104,6 +108,7 @@ export default function DynamicProviderModal({
       setAuthPrefix(editingProfile.authPrefix || '');
       setDefaultModel(editingProfile.models?.[0]?.id || '');
       setDescription(editingProfile.description || '');
+      setStatelessResponses(editingProfile.storeResponses !== true);
     } else {
       setMode('manual');
       setName('');
@@ -116,6 +121,7 @@ export default function DynamicProviderModal({
       setAuthPrefix('');
       setDefaultModel('');
       setDescription('');
+      setStatelessResponses(true);
     }
   }, [visible, editingProfile]);
 
@@ -144,19 +150,24 @@ export default function DynamicProviderModal({
         ]
       : existingModels;
 
+    const resolvedModelsUrl = modelsUrl.trim()
+      ? resolveRelativeProviderUrl(cleanBase, modelsUrl.trim())
+      : undefined;
+
     const draft: DynamicProviderProfile = {
       ...(editingProfile || {}),
       id: editingProfile?.id || '',
       name: cleanName,
       baseUrl: cleanBase,
       alternateBaseUrls: alternates,
-      modelsUrl: modelsUrl.trim() || undefined,
+      modelsUrl: resolvedModelsUrl,
       protocol,
       authType,
       authHeaderName: authType === 'custom-header' ? authHeaderName.trim() || undefined : undefined,
       authPrefix: authType === 'custom-header' ? authPrefix : undefined,
       models,
       description: description.trim() || undefined,
+      storeResponses: protocol === 'openai-responses' ? !statelessResponses : editingProfile?.storeResponses,
       isCustom: editingProfile?.isCustom !== false,
       preferProxyOnWeb: true,
       supportsModelDiscovery: true,
@@ -281,15 +292,26 @@ export default function DynamicProviderModal({
                 />
 
                 <Text style={styles.label}>Primary Base / Chat URL *</Text>
-                <TextInput
-                  style={styles.input}
-                  value={baseUrl}
-                  onChangeText={setBaseUrl}
-                  placeholder="https://api.example.com/v1"
-                  placeholderTextColor={IDE.muted}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
+                <View style={styles.inputClearRow}>
+                  <TextInput
+                    style={[styles.input, { flex: 1 }]}
+                    value={baseUrl}
+                    onChangeText={setBaseUrl}
+                    placeholder="https://api.example.com/v1"
+                    placeholderTextColor={IDE.muted}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                  />
+                  {Boolean(baseUrl) && (
+                    <TouchableOpacity
+                      style={styles.clearInlineBtn}
+                      onPress={() => setBaseUrl('')}
+                      accessibilityLabel="Clear Base URL"
+                    >
+                      <X size={15} color={IDE.muted} />
+                    </TouchableOpacity>
+                  )}
+                </View>
 
                 <Text style={styles.label}>Alternate Fallback URLs (optional, comma-separated)</Text>
                 <TextInput
@@ -303,15 +325,26 @@ export default function DynamicProviderModal({
                 />
 
                 <Text style={styles.label}>Models Listing URL (optional — blank auto-probes)</Text>
-                <TextInput
-                  style={styles.input}
-                  value={modelsUrl}
-                  onChangeText={setModelsUrl}
-                  placeholder="https://api.example.com/v1/models"
-                  placeholderTextColor={IDE.muted}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
+                <View style={styles.inputClearRow}>
+                  <TextInput
+                    style={[styles.input, { flex: 1 }]}
+                    value={modelsUrl}
+                    onChangeText={setModelsUrl}
+                    placeholder="Leave blank to auto-probe, or enter full URL / /v1/models"
+                    placeholderTextColor={IDE.muted}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                  />
+                  {Boolean(modelsUrl) && (
+                    <TouchableOpacity
+                      style={styles.clearInlineBtn}
+                      onPress={() => setModelsUrl('')}
+                      accessibilityLabel="Clear Models Listing URL"
+                    >
+                      <X size={15} color={IDE.muted} />
+                    </TouchableOpacity>
+                  )}
+                </View>
 
                 <Text style={styles.label}>Protocol</Text>
                 <View style={styles.chipWrap}>
@@ -330,6 +363,23 @@ export default function DynamicProviderModal({
                     );
                   })}
                 </View>
+
+                {protocol === 'openai-responses' && (
+                  <View style={styles.switchCard}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.switchTitle}>Stateless Responses (store: false)</Text>
+                      <Text style={styles.switchSub}>
+                        Required by Codex CLI and OpenCode gateways using /v1/responses.
+                      </Text>
+                    </View>
+                    <Switch
+                      value={statelessResponses}
+                      onValueChange={setStatelessResponses}
+                      trackColor={{ false: IDE.border, true: IDE.primary + '70' }}
+                      thumbColor={statelessResponses ? IDE.primary : IDE.muted}
+                    />
+                  </View>
+                )}
 
                 <Text style={styles.label}>Authentication Header</Text>
                 <View style={styles.chipWrap}>
@@ -419,32 +469,45 @@ export default function DynamicProviderModal({
               <View style={styles.formStack}>
                 <View style={styles.importHeaderRow}>
                   <Text style={styles.labelNoMargin}>
-                    Paste JSON Profile, models.dev / LiteLLM Catalog, cURL, JS, or Python
+                    Paste opencode.json, Codex TOML, Dev0 JSON, cURL, JS, or Python
                   </Text>
-                  {Platform.OS === 'web' && (
-                    <>
-                      <input
-                        ref={fileInputRef}
-                        type="file"
-                        accept=".json,.sh,.txt,.js,.ts,.py,.curl"
-                        style={{ display: 'none' }}
-                        onChange={handleWebFileUpload}
-                      />
+                  <View style={{ flexDirection: 'row', gap: 6 }}>
+                    {Boolean(importText) && (
                       <TouchableOpacity
-                        style={styles.uploadBtn}
-                        onPress={() => fileInputRef.current?.click()}
+                        style={styles.clearTextBtn}
+                        onPress={() => {
+                          setImportText('');
+                          setFeedback(null);
+                        }}
                       >
-                        <Upload size={14} color={IDE.primary} />
-                        <Text style={styles.uploadBtnText}>Load File</Text>
+                        <RotateCcw size={13} color={IDE.muted} />
+                        <Text style={styles.clearTextBtnLabel}>Clear</Text>
                       </TouchableOpacity>
-                    </>
-                  )}
+                    )}
+                    {Platform.OS === 'web' && (
+                      <>
+                        <input
+                          ref={fileInputRef}
+                          type="file"
+                          accept=".json,.toml,.sh,.txt,.js,.ts,.py,.curl"
+                          style={{ display: 'none' }}
+                          onChange={handleWebFileUpload}
+                        />
+                        <TouchableOpacity
+                          style={styles.uploadBtn}
+                          onPress={() => fileInputRef.current?.click()}
+                        >
+                          <Upload size={14} color={IDE.primary} />
+                          <Text style={styles.uploadBtnText}>Load File</Text>
+                        </TouchableOpacity>
+                      </>
+                    )}
+                  </View>
                 </View>
                 <Text style={styles.helperText}>
-                  Supports single Dev0 profiles, JSON arrays, models.dev-compatible provider
-                  registries, LiteLLM model_list configs, cURL commands, JavaScript fetch snippets,
-                  Python requests snippets, or bare endpoint URLs. Zero code execution (safe
-                  declarative parsing only).
+                  Supports opencode.json configs, Codex CLI TOML (wire_api = &quot;responses&quot;),
+                  Dev0 profiles, models.dev registries, LiteLLM model_list, cURL, JavaScript fetch,
+                  Python requests, or raw URLs. Safe declarative parsing only (zero code execution).
                 </Text>
                 <TextInput
                   style={styles.codeArea}
@@ -452,7 +515,7 @@ export default function DynamicProviderModal({
                   onChangeText={setImportText}
                   multiline
                   numberOfLines={8}
-                  placeholder={`{\n  "name": "My Gateway",\n  "baseUrl": "https://api.example.com/v1",\n  "alternateBaseUrls": ["https://alt.example.com/v1"],\n  "protocol": "openai-chat",\n  "models": [{ "id": "my-model", "name": "My Model" }]\n}`}
+                  placeholder={`{\n  "provider": {\n    "openai": {\n      "options": { "baseURL": "https://api.example.com/v1" },\n      "models": { "gpt-5": { "options": { "store": false } } }\n    }\n  }\n}`}
                   placeholderTextColor={IDE.muted}
                   autoCapitalize="none"
                   autoCorrect={false}
@@ -690,6 +753,59 @@ const styles = StyleSheet.create({
     color: IDE.primary,
     fontSize: 12,
     fontWeight: '700',
+  },
+  inputClearRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  clearInlineBtn: {
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 10,
+    backgroundColor: IDE.bg,
+    borderWidth: 1,
+    borderColor: IDE.border,
+  },
+  clearTextBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    minHeight: 38,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    backgroundColor: IDE.bg,
+    borderWidth: 1,
+    borderColor: IDE.border,
+  },
+  clearTextBtnLabel: {
+    color: IDE.muted,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  switchCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 8,
+    padding: 12,
+    borderRadius: 10,
+    backgroundColor: IDE.bg,
+    borderWidth: 1,
+    borderColor: IDE.border,
+  },
+  switchTitle: {
+    color: IDE.text,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  switchSub: {
+    color: IDE.muted,
+    fontSize: 11,
+    marginTop: 2,
+    lineHeight: 16,
   },
   feedbackBox: {
     flexDirection: 'row',

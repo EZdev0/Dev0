@@ -7,7 +7,7 @@ import {
   Key, Eye, EyeOff, ChevronDown, ChevronUp, ExternalLink,
   Minus, Plus, Zap, Globe, Shield, ShieldAlert, RefreshCw, FlaskConical,
   Info, Check, Sparkles, Star, Copy, CircleCheck, Circle,
-  Brain, FileText, Pencil, Trash2,
+  Brain, FileText, Pencil, Trash2, X,
   Heart, LayoutDashboard } from 'lucide-react-native';
 import * as Clipboard from 'expo-clipboard';
 import { useRouter } from 'expo-router';
@@ -27,12 +27,15 @@ import {
   DynamicProviderProfile,
   getProviderApiKey,
   PERSONAS,
+  ReasoningEffort,
+  ReasoningMode,
 } from '@/types';
 import {
   detectEndpointProtocol,
   isLocalEndpointUrl,
   resolveProviderChatUrl,
   resolveProviderModelsUrl,
+  resolveRelativeProviderUrl,
 } from '@/utils/url-safety';
 import {
   deleteProviderProfileFromSettings,
@@ -271,13 +274,20 @@ export default function SettingsScreen() {
               : null
             : profileToCustomFormat(provConfig);
 
-      const ep = (
+      const providerBaseUrl =
+        targetProviderId === 'custom'
+          ? (settings.customEndpoint || '').trim()
+          : (provConfig.baseUrl || '').trim();
+
+      const rawEpCandidate = (
         endpointOverride ??
         (targetProviderId === 'custom'
           ? activeCustomFmt?.modelsUrl || settings.customEndpoint
           : provConfig.modelsUrl || provConfig.baseUrl) ??
         ''
       ).trim();
+
+      const ep = resolveRelativeProviderUrl(providerBaseUrl, rawEpCandidate);
 
       if (!ep) {
         setModelsFetchStatus(null);
@@ -375,6 +385,7 @@ export default function SettingsScreen() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               endpoint: ep,
+              baseUrl: providerBaseUrl || undefined,
               apiKey: apiKey === 'rork_builtin' ? '' : apiKey,
               protocol: explicitProtocol,
               autoProbe: true,
@@ -391,8 +402,11 @@ export default function SettingsScreen() {
           if (data?.diagnostics) {
             setLastDiscoveryDiagnostics(data.diagnostics as ModelDiscoveryDiagnostics);
           }
-          if (data?.wafChallenge || data?.diagnostics?.wafChallenge) {
-            detectedWafChallenge = (data.wafChallenge || data.diagnostics.wafChallenge) as WafChallengeDescriptor;
+          const wafCandidate = (data?.wafChallenge || data?.diagnostics?.wafChallenge) as
+            | WafChallengeDescriptor
+            | undefined;
+          if (wafCandidate?.isWafChallenge) {
+            detectedWafChallenge = wafCandidate;
           }
           if (data?.protocol) {
             detectedProto = data.protocol;
@@ -962,7 +976,7 @@ export default function SettingsScreen() {
                     {modelsFetchStatus.ok ? '✓ ' : '⚠ '}
                     {modelsFetchStatus.message}
                   </Text>
-                  {modelsFetchStatus.wafChallenge && (
+                  {Boolean(modelsFetchStatus.wafChallenge?.isWafChallenge) && (
                     <TouchableOpacity
                       onPress={() => setPendingModelsWafChallenge(modelsFetchStatus.wafChallenge || null)}
                       style={{
@@ -979,7 +993,7 @@ export default function SettingsScreen() {
                     >
                       <ShieldAlert size={14} color="#000" />
                       <Text style={{ fontSize: 12, fontWeight: '800', color: '#000' }}>
-                        Solve Captcha / Verify & Retry
+                        Solve Captcha / Verify &amp; Retry
                       </Text>
                     </TouchableOpacity>
                   )}
@@ -1104,6 +1118,24 @@ export default function SettingsScreen() {
                       autoCapitalize="none"
                       autoCorrect={false}
                     />
+                    {Boolean(settings.customEndpoint) && (
+                      <TouchableOpacity
+                        onPress={() => updateSettings({ customEndpoint: '' })}
+                        style={{
+                          width: 40,
+                          height: 40,
+                          borderRadius: 8,
+                          borderWidth: 1,
+                          borderColor: IDE.border,
+                          backgroundColor: IDE.bg,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                        accessibilityLabel="Clear endpoint URL"
+                      >
+                        <X size={14} color={IDE.muted} />
+                      </TouchableOpacity>
+                    )}
                     <TouchableOpacity
                       onPress={() => refreshProviderModels('custom', settings.customEndpoint, settings.customProtocol || 'auto')}
                       disabled={isLoadingModels}
@@ -1178,7 +1210,7 @@ export default function SettingsScreen() {
                         {modelsFetchStatus.ok ? '✓ ' : '⚠ '}
                         {modelsFetchStatus.message}
                       </Text>
-                      {modelsFetchStatus.wafChallenge && (
+                      {Boolean(modelsFetchStatus.wafChallenge?.isWafChallenge) && (
                         <TouchableOpacity
                           onPress={() => setPendingModelsWafChallenge(modelsFetchStatus.wafChallenge || null)}
                           style={{
@@ -1195,7 +1227,7 @@ export default function SettingsScreen() {
                         >
                           <ShieldAlert size={14} color="#000" />
                           <Text style={{ fontSize: 12, fontWeight: '800', color: '#000' }}>
-                            Solve Captcha / Verify & Retry
+                            Solve Captcha / Verify &amp; Retry
                           </Text>
                         </TouchableOpacity>
                       )}
@@ -1203,15 +1235,35 @@ export default function SettingsScreen() {
                   )}
 
                   <Text style={styles.fieldLabel}>Model ID (Fetched or Custom)</Text>
-                  <TextInput
-                    style={styles.inputField}
-                    value={settings.selectedModel}
-                    onChangeText={(v) => updateSettings({ selectedModel: v })}
-                    placeholder="e.g., gpt-4.1, claude-sonnet-4-20250514, gemini-2.5-flash, qwen2.5-coder:7b"
-                    placeholderTextColor={IDE.muted}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                  />
+                  <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+                    <TextInput
+                      style={[styles.inputField, { flex: 1 }]}
+                      value={settings.selectedModel}
+                      onChangeText={(v) => updateSettings({ selectedModel: v })}
+                      placeholder="e.g., gpt-4.1, claude-sonnet-4-20250514, gemini-2.5-flash, qwen2.5-coder:7b"
+                      placeholderTextColor={IDE.muted}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                    />
+                    {Boolean(settings.selectedModel) && (
+                      <TouchableOpacity
+                        onPress={() => updateSettings({ selectedModel: '' })}
+                        style={{
+                          width: 40,
+                          height: 40,
+                          borderRadius: 8,
+                          borderWidth: 1,
+                          borderColor: IDE.border,
+                          backgroundColor: IDE.bg,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                        accessibilityLabel="Clear Model ID"
+                      >
+                        <X size={14} color={IDE.muted} />
+                      </TouchableOpacity>
+                    )}
+                  </View>
                 </View>
               )}
             </View>
@@ -1551,6 +1603,132 @@ export default function SettingsScreen() {
                 )}
               </View>
             )}
+          </View>
+
+          <View style={styles.section}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+              <Brain size={14} color={IDE.primary} />
+              <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>
+                REASONING &amp; EXTENDED THINKING
+              </Text>
+            </View>
+            <Text style={styles.sectionSubtitle}>
+              Choose whether models use native reasoning or &lt;think&gt; blocks. Auto uses native reasoning whenever the model supports it.
+            </Text>
+
+            <View
+              style={{
+                backgroundColor: IDE.surface,
+                borderWidth: 1,
+                borderColor: IDE.border,
+                borderRadius: 10,
+                padding: 12,
+                gap: 12,
+              }}
+            >
+              <View style={{ gap: 6 }}>
+                <Text style={{ fontSize: 11, fontWeight: '700', color: IDE.text }}>
+                  Reasoning Mode
+                </Text>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  {(
+                    [
+                      { id: 'auto', label: 'Auto (Recommended)', desc: 'Native when supported' },
+                      { id: 'on', label: 'Always On', desc: 'Force deep thinking' },
+                      { id: 'off', label: 'Off', desc: 'Fastest direct reply' },
+                    ] as { id: ReasoningMode; label: string; desc: string }[]
+                  ).map(opt => {
+                    const active = (settings.reasoningMode || 'auto') === opt.id;
+                    return (
+                      <TouchableOpacity
+                        key={opt.id}
+                        onPress={() => updateSettings({ reasoningMode: opt.id })}
+                        style={{
+                          flex: 1,
+                          minHeight: 48,
+                          paddingHorizontal: 8,
+                          paddingVertical: 8,
+                          borderRadius: 8,
+                          borderWidth: 1,
+                          borderColor: active ? IDE.primary : IDE.border,
+                          backgroundColor: active ? IDE.primary + '1C' : IDE.bg,
+                          justifyContent: 'center',
+                        }}
+                        activeOpacity={0.75}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            fontWeight: '700',
+                            color: active ? IDE.primary : IDE.text,
+                            textAlign: 'center',
+                          }}
+                        >
+                          {opt.label}
+                        </Text>
+                        <Text
+                          style={{
+                            fontSize: 10,
+                            color: IDE.muted,
+                            textAlign: 'center',
+                            marginTop: 2,
+                          }}
+                        >
+                          {opt.desc}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {(settings.reasoningMode || 'auto') !== 'off' && (
+                <View style={{ gap: 6 }}>
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: IDE.text }}>
+                    Reasoning Effort (OpenAI o-series / GPT-5 / Claude / Gemini)
+                  </Text>
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    {(
+                      [
+                        { id: 'auto', label: 'Auto' },
+                        { id: 'low', label: 'Low' },
+                        { id: 'medium', label: 'Medium' },
+                        { id: 'high', label: 'High' },
+                      ] as { id: ReasoningEffort; label: string }[]
+                    ).map(eff => {
+                      const active = (settings.reasoningEffort || 'auto') === eff.id;
+                      return (
+                        <TouchableOpacity
+                          key={eff.id}
+                          onPress={() => updateSettings({ reasoningEffort: eff.id })}
+                          style={{
+                            flex: 1,
+                            minHeight: 44,
+                            borderRadius: 8,
+                            borderWidth: 1,
+                            borderColor: active ? IDE.accent : IDE.border,
+                            backgroundColor: active ? IDE.accent + '1A' : IDE.bg,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                          activeOpacity={0.75}
+                        >
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              fontWeight: '700',
+                              color: active ? IDE.accent : IDE.text,
+                            }}
+                          >
+                            {eff.label}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+              )}
+            </View>
           </View>
 
           <View style={styles.section}>

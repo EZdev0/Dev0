@@ -25,6 +25,7 @@ import { CustomAuthType } from '@/types';
 import {
   detectHtmlOrWafChallenge,
   isAllowedCustomHeaderName,
+  parseSseStreamResponse,
   redactSecretsForDiagnostics,
   sanitizeExtraHeaders,
 } from '@/utils/custom-adapter';
@@ -249,25 +250,34 @@ export async function POST(req: Request): Promise<Response> {
       const latencyMs = Date.now() - started;
       const wafCheck = detectHtmlOrWafChallenge(responseText, contentType);
 
-      const wafDescriptor =
-        wafCheck.isHtml || wafCheck.isWafChallenge
-          ? buildWafChallengeDescriptor({
-              targetUrl: safety.normalizedUrl,
-              vendor: wafCheck.vendor,
-              message: wafCheck.message,
-              isHtml: wafCheck.isHtml,
-              isWafChallenge: wafCheck.isWafChallenge,
-              alternateBaseUrls,
-            })
-          : null;
+      const wafDescriptor = wafCheck.isWafChallenge
+        ? buildWafChallengeDescriptor({
+            targetUrl: safety.normalizedUrl,
+            vendor: wafCheck.vendor,
+            message: wafCheck.message,
+            isHtml: wafCheck.isHtml,
+            isWafChallenge: true,
+            alternateBaseUrls,
+          })
+        : null;
 
       if (diagnosticMode) {
         let parsedJson: any = null;
+        let extractedSseReply: string | undefined;
         if (!wafCheck.isHtml && !wafCheck.isWafChallenge) {
           try {
             parsedJson = JSON.parse(responseText);
           } catch {
-            parsedJson = null;
+            const sse = parseSseStreamResponse(responseText);
+            if (sse.isSse) {
+              extractedSseReply = sse.content || sse.reasoning || '';
+              parsedJson = sse.finalResponse || {
+                output_text: sse.content,
+                reasoning: sse.reasoning,
+              };
+            } else {
+              parsedJson = null;
+            }
           }
         }
         return Response.json(
@@ -279,24 +289,40 @@ export async function POST(req: Request): Promise<Response> {
             protocol: resolvedProtocol,
             authHeaderUsed,
             contentType,
-            wafChallenge: wafDescriptor || wafCheck,
+            wafChallenge: wafDescriptor || (wafCheck.isHtml ? wafCheck : null),
             rawPreview: redactSecretsForDiagnostics(responseText.slice(0, 1200), apiKey),
             parsedJson,
+            ...(extractedSseReply ? { extractedReply: extractedSseReply } : {}),
           },
           { status: 200, headers: NO_STORE_HEADERS },
         );
       }
 
-      if (wafCheck.isWafChallenge || (wafCheck.isHtml && !responseText.trim().startsWith('{'))) {
+      if (wafCheck.isWafChallenge) {
         return Response.json(
           {
             error: {
               message:
                 wafCheck.message ||
-                `Upstream returned HTML (${wafCheck.vendor || 'WAF/Webpage'}) instead of JSON.`,
+                `Blocked by ${wafCheck.vendor || 'WAF Captcha'} (HTML challenge returned instead of JSON).`,
               code: 'WAF_CHALLENGE_BLOCKED',
               vendor: wafCheck.vendor,
               wafChallenge: wafDescriptor,
+            },
+          },
+          { status: 502, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      if (wafCheck.isHtml && !responseText.trim().startsWith('{')) {
+        return Response.json(
+          {
+            error: {
+              message:
+                wafCheck.message ||
+                'Endpoint returned a regular HTML webpage instead of API JSON (not a Captcha). Verify your endpoint path (e.g. /v1/responses or /v1/chat/completions) and Protocol setting.',
+              code: 'HTML_NOT_JSON',
+              vendor: 'HTML Web Page',
             },
           },
           { status: 502, headers: NO_STORE_HEADERS },

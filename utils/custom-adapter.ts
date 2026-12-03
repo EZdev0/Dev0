@@ -304,10 +304,233 @@ export function extractModelsFromAnyResponse(
   return out;
 }
 
+export interface ParsedSseResult {
+  isSse: boolean;
+  content: string;
+  reasoning: string;
+  toolCalls: {
+    id: string;
+    name: string;
+    arguments: Record<string, any>;
+  }[];
+  finalResponse?: any;
+  usage?: any;
+}
+
+/**
+ * Safely parses Server-Sent Events (`text/event-stream`) returned by gateways that stream
+ * OpenAI Responses API events (`response.output_text.delta`, `response.completed`, etc.)
+ * or Chat Completions SSE chunks (`choices[0].delta.content`) even when `stream: false` was requested.
+ */
+export function parseSseStreamResponse(rawText: string): ParsedSseResult {
+  const text = String(rawText || '');
+  const trimmed = text.trim();
+  const looksLikeSse =
+    trimmed.startsWith('event:') ||
+    trimmed.startsWith('data:') ||
+    /\n\s*data:\s*(\{|\[DONE\])/m.test(trimmed);
+
+  if (!looksLikeSse) {
+    return { isSse: false, content: '', reasoning: '', toolCalls: [] };
+  }
+
+  let content = '';
+  let reasoning = '';
+  let finalResponse: any = undefined;
+  let usage: any = undefined;
+  const toolCallAccum = new Map<
+    string,
+    { id: string; name: string; rawArgs: string; parsedArgs?: Record<string, any> }
+  >();
+  let fallbackTcIdx = 0;
+
+  const safeJsonParse = (str: string): Record<string, any> => {
+    try {
+      const p = JSON.parse(str);
+      return p && typeof p === 'object' ? p : {};
+    } catch {
+      return {};
+    }
+  };
+
+  const lines = text.split(/\r?\n/);
+  let currentEvent = '';
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      currentEvent = '';
+      continue;
+    }
+    if (line.startsWith('event:')) {
+      currentEvent = line.slice(6).trim();
+      continue;
+    }
+    if (!line.startsWith('data:')) continue;
+    const dataStr = line.slice(5).trim();
+    if (!dataStr || dataStr === '[DONE]') continue;
+
+    let evt: any;
+    try {
+      evt = JSON.parse(dataStr);
+    } catch {
+      continue;
+    }
+    if (!evt || typeof evt !== 'object') continue;
+
+    const evtType = String(evt.type || currentEvent || '');
+
+    // 1. OpenAI Responses API SSE events
+    if (evtType === 'response.output_text.delta' && typeof evt.delta === 'string') {
+      content += evt.delta;
+    } else if (
+      (evtType === 'response.reasoning_summary_text.delta' ||
+        evtType === 'response.reasoning_text.delta' ||
+        evtType === 'response.reasoning.delta') &&
+      typeof evt.delta === 'string'
+    ) {
+      reasoning += evt.delta;
+    } else if (evtType === 'response.output_item.added' && evt.item?.type === 'function_call') {
+      const key = String(evt.item.call_id || evt.item.id || `fc_${evt.output_index ?? fallbackTcIdx++}`);
+      toolCallAccum.set(key, {
+        id: String(evt.item.call_id || evt.item.id || key),
+        name: String(evt.item.name || ''),
+        rawArgs: typeof evt.item.arguments === 'string' ? evt.item.arguments : '',
+      });
+    } else if (evtType === 'response.function_call_arguments.delta' && typeof evt.delta === 'string') {
+      const key = String(evt.call_id || evt.item_id || `fc_${evt.output_index ?? 0}`);
+      const existing = toolCallAccum.get(key) || { id: key, name: evt.name || '', rawArgs: '' };
+      existing.rawArgs += evt.delta;
+      if (evt.name && !existing.name) existing.name = evt.name;
+      toolCallAccum.set(key, existing);
+    } else if (evtType === 'response.function_call_arguments.done') {
+      const key = String(evt.call_id || evt.item_id || `fc_${evt.output_index ?? 0}`);
+      const existing = toolCallAccum.get(key) || { id: key, name: evt.name || '', rawArgs: '' };
+      if (typeof evt.arguments === 'string') existing.rawArgs = evt.arguments;
+      if (evt.name) existing.name = evt.name;
+      toolCallAccum.set(key, existing);
+    } else if (evtType === 'response.output_item.done' && evt.item) {
+      if (evt.item.type === 'function_call') {
+        const key = String(evt.item.call_id || evt.item.id || `fc_${evt.output_index ?? fallbackTcIdx++}`);
+        toolCallAccum.set(key, {
+          id: String(evt.item.call_id || evt.item.id || key),
+          name: String(evt.item.name || ''),
+          rawArgs:
+            typeof evt.item.arguments === 'string'
+              ? evt.item.arguments
+              : JSON.stringify(evt.item.arguments || {}),
+        });
+      }
+    } else if (
+      (evtType === 'response.completed' || evtType === 'response.done' || evtType === 'response.incomplete') &&
+      evt.response
+    ) {
+      finalResponse = evt.response;
+      if (evt.response.usage) usage = evt.response.usage;
+    }
+
+    // 2. OpenAI Chat Completions SSE chunks (`choices[0].delta`)
+    const choiceDelta = evt.choices?.[0]?.delta;
+    if (choiceDelta && typeof choiceDelta === 'object') {
+      if (typeof choiceDelta.content === 'string') {
+        content += choiceDelta.content;
+      }
+      if (typeof choiceDelta.reasoning_content === 'string') {
+        reasoning += choiceDelta.reasoning_content;
+      } else if (typeof choiceDelta.reasoning === 'string') {
+        reasoning += choiceDelta.reasoning;
+      }
+      if (Array.isArray(choiceDelta.tool_calls)) {
+        for (const tc of choiceDelta.tool_calls) {
+          const idxKey = `chat_tc_${tc.index ?? 0}`;
+          const existing = toolCallAccum.get(idxKey) || {
+            id: tc.id || idxKey,
+            name: '',
+            rawArgs: '',
+          };
+          if (tc.id) existing.id = tc.id;
+          if (tc.function?.name) existing.name += tc.function.name;
+          if (tc.function?.arguments) existing.rawArgs += tc.function.arguments;
+          toolCallAccum.set(idxKey, existing);
+        }
+      }
+    }
+    if (evt.usage && !usage) {
+      usage = evt.usage;
+    }
+  }
+
+  // If `response.completed` carried the full payload, extract missing content, tool calls, or reasoning
+  if (finalResponse && typeof finalResponse === 'object') {
+    if (!content) {
+      if (typeof finalResponse.output_text === 'string' && finalResponse.output_text) {
+        content = finalResponse.output_text;
+      } else if (Array.isArray(finalResponse.output)) {
+        const parts: string[] = [];
+        for (const item of finalResponse.output) {
+          if (item?.type === 'message' && Array.isArray(item.content)) {
+            for (const block of item.content) {
+              if (typeof block?.text === 'string') parts.push(block.text);
+            }
+          }
+        }
+        if (parts.length > 0) content = parts.join('');
+      }
+    }
+    if (Array.isArray(finalResponse.output)) {
+      if (toolCallAccum.size === 0) {
+        for (const item of finalResponse.output) {
+          if (item?.type === 'function_call') {
+            const key = String(item.call_id || item.id || `fc_done_${fallbackTcIdx++}`);
+            toolCallAccum.set(key, {
+              id: String(item.call_id || item.id || key),
+              name: String(item.name || ''),
+              rawArgs:
+                typeof item.arguments === 'string'
+                  ? item.arguments
+                  : JSON.stringify(item.arguments || {}),
+            });
+          }
+        }
+      }
+      if (!reasoning) {
+        for (const item of finalResponse.output) {
+          if (item?.type === 'reasoning' && Array.isArray(item.summary)) {
+            for (const s of item.summary) {
+              if (typeof s?.text === 'string') reasoning += s.text;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const toolCalls = Array.from(toolCallAccum.values())
+    .filter(tc => tc.name)
+    .map(tc => ({
+      id: tc.id,
+      name: tc.name,
+      arguments: tc.parsedArgs ?? safeJsonParse(tc.rawArgs || '{}'),
+    }));
+
+  return {
+    isSse: true,
+    content,
+    reasoning,
+    toolCalls,
+    finalResponse,
+    usage,
+  };
+}
+
 export function extractTextFromCustomResponse(json: any, preferredPath?: string): string {
   if (typeof json === 'string') {
     const htmlCheck = detectHtmlOrWafChallenge(json);
     if (htmlCheck.isHtml || htmlCheck.isWafChallenge) return '';
+    const sse = parseSseStreamResponse(json);
+    if (sse.isSse) {
+      return sse.content || sse.reasoning || '';
+    }
     return json;
   }
   if (!json || typeof json !== 'object') return '';
@@ -332,20 +555,32 @@ export function extractTextFromCustomResponse(json: any, preferredPath?: string)
     if (joined) return joined;
   }
 
-  // OpenAI Responses API
-  if (typeof json?.output_text === 'string' && json.output_text.length > 0) {
-    return json.output_text;
+  // OpenAI Responses API (top-level or wrapped under `response`)
+  const respObj =
+    json?.response && typeof json.response === 'object' && !Array.isArray(json.response)
+      ? json.response
+      : json;
+  if (typeof respObj?.output_text === 'string' && respObj.output_text.length > 0) {
+    return respObj.output_text;
   }
-  if (Array.isArray(json?.output)) {
+  if (Array.isArray(respObj?.output)) {
     const texts: string[] = [];
-    for (const item of json.output) {
+    const reasoningTexts: string[] = [];
+    for (const item of respObj.output) {
       if (item?.type === 'message' && Array.isArray(item.content)) {
         for (const block of item.content) {
           if (typeof block?.text === 'string') texts.push(block.text);
         }
+      } else if (typeof item?.text === 'string' && item.text) {
+        texts.push(item.text);
+      } else if (item?.type === 'reasoning' && Array.isArray(item.summary)) {
+        for (const s of item.summary) {
+          if (typeof s?.text === 'string') reasoningTexts.push(s.text);
+        }
       }
     }
     if (texts.length > 0) return texts.join('');
+    if (reasoningTexts.length > 0) return reasoningTexts.join('');
   }
 
   // Anthropic Messages API
@@ -1201,4 +1436,95 @@ export function buildDiagnosticMarkdownReport(input: DiagnosticReportInput): str
   }
 
   return lines.join('\n');
+}
+
+export function buildDiagnosticTextReport(input: DiagnosticReportInput): string {
+  const safeKey = input.apiKeyForRedaction || '';
+  const ts = input.generatedAt || new Date().toISOString();
+  const lines: string[] = [
+    'DEV0 AI PROVIDER DIAGNOSTIC LOG',
+    '============================================================',
+    `Generated:            ${ts}`,
+    `Provider:             ${input.providerName} (${input.providerId})`,
+    `Model:                ${input.modelId || '(none)'}`,
+    `Protocol:             ${input.protocol}`,
+    `Endpoint URL:         ${redactSecretsForDiagnostics(input.endpointUrl || '(none)', safeKey)}`,
+    `API Key Configured:   ${input.hasApiKey ? 'Yes (redacted)' : 'No'}`,
+    `Custom Format Active: ${input.customFormat?.enabled ? `Yes (${input.customFormat.name})` : 'No'}`,
+    '',
+    '[1] LIVE CHAT TEST',
+    '------------------------------------------------------------',
+  ];
+
+  if (input.chatTestResult) {
+    const c = input.chatTestResult;
+    lines.push(
+      `Status:      ${c.ok ? 'PASS' : 'FAILED'} (HTTP ${c.status || 'ERR'} in ${c.latencyMs}ms)`,
+      `Transport:   ${c.transport || 'CORS-Safe Server Proxy'}`,
+      `Resolved:    POST ${c.resolvedUrl}`,
+      `Protocol:    ${c.protocol} | Auth: ${c.authHeaderUsed}`,
+    );
+    if (c.wafVendor) {
+      lines.push(`WAF / HTML:  ${c.wafVendor}`);
+    }
+    lines.push(`Hint:        ${c.hint}`);
+    if (c.extractedReply) {
+      lines.push('', 'Extracted Reply:', redactSecretsForDiagnostics(c.extractedReply, safeKey));
+    }
+    if (c.rawPreview) {
+      lines.push(
+        '',
+        'Raw Provider Response (secrets redacted):',
+        redactSecretsForDiagnostics(c.rawPreview, safeKey),
+      );
+    }
+  } else {
+    lines.push('No live chat test run yet.');
+  }
+
+  lines.push('', '[2] MODEL DISCOVERY PROBE ATTEMPTS', '------------------------------------------------------------');
+
+  if (input.discoveryDiagnostics?.attempts?.length) {
+    if (input.discoveryDiagnostics.hint) {
+      lines.push(`Summary Hint: ${input.discoveryDiagnostics.hint}`, '');
+    }
+    input.discoveryDiagnostics.attempts.forEach((a, idx) => {
+      const errDetail = redactSecretsForDiagnostics(
+        a.errorPreview || (a.wafVendor ? `WAF/HTML: ${a.wafVendor}` : 'OK'),
+        safeKey,
+      ).replace(/\r?\n/g, ' ');
+      lines.push(
+        `#${idx + 1} [${a.ok ? 'OK' : 'FAIL'} ${a.status || 'NET'}] ${a.protocol} | ${a.authStyle} | ${a.latencyMs}ms | ${a.modelCount} models`,
+        `   GET ${a.url}`,
+        `   Detail: ${errDetail}`,
+      );
+    });
+  } else {
+    lines.push('No model discovery attempts recorded yet.');
+  }
+
+  if (input.customFormat) {
+    lines.push(
+      '',
+      '[3] CUSTOM FORMAT CONFIGURATION (SECRETS REDACTED)',
+      '------------------------------------------------------------',
+      JSON.stringify(
+        {
+          enabled: input.customFormat.enabled,
+          name: input.customFormat.name,
+          chatUrl: input.customFormat.chatUrl,
+          modelsUrl: input.customFormat.modelsUrl,
+          authType: input.customFormat.authType,
+          authHeaderName: input.customFormat.authHeaderName,
+          responseTextPath: input.customFormat.responseTextPath,
+          modelsResponsePath: input.customFormat.modelsResponsePath,
+          modelIdField: input.customFormat.modelIdField,
+        },
+        null,
+        2,
+      ),
+    );
+  }
+
+  return lines.join('\n') + '\n';
 }

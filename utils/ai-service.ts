@@ -1,4 +1,4 @@
-import { ChatMessage, ToolDefinition, AIProviderType, AIProtocolType, CustomProviderFormat, DynamicProviderProfile, MemoEntry, TodoItem, AI_PROVIDERS, isLearningTool, isProjectFilesystemOrAgentOnlyTool, isChatModeOnlyTool } from '@/types';
+import { ChatMessage, ToolDefinition, AIProviderType, AIProtocolType, CustomProviderFormat, DynamicProviderProfile, MemoEntry, TodoItem, ReasoningMode, ReasoningEffort, AI_PROVIDERS, isLearningTool, isProjectFilesystemOrAgentOnlyTool, isChatModeOnlyTool } from '@/types';
 import { MAX_TOOL_RESULT_LENGTH, truncateToolResult, compressAndSanitizeMessagesForAPI } from '@/utils/chat-compression';
 import { runSubAISearchAgent } from '@/utils/web-tools';
 import { extractActualTokenUsage, TokenUsageRecord, inspectPromptForKeyJailbreak } from '@/utils/free-ai-pool';
@@ -6,6 +6,7 @@ import {
   detectHtmlOrWafChallenge,
   extractTextFromCustomResponse,
   isAllowedCustomHeaderName,
+  parseSseStreamResponse,
   renderCustomRequestBody,
   sanitizeExtraHeaders,
 } from '@/utils/custom-adapter';
@@ -25,7 +26,7 @@ import {
 } from '@/utils/waf-session';
 
 function throwIfWafChallengeError(
-  status: number,
+  _status: number,
   responseText: string,
   targetUrl: string,
   alternateBaseUrls?: string[],
@@ -48,27 +49,87 @@ function throwIfWafChallengeError(
                 targetUrl,
                 vendor: parsed.error.vendor,
                 message: parsed.error.message,
+                isWafChallenge: true,
                 alternateBaseUrls,
               });
         throw new WafChallengeError(desc, parsed.error.message);
+      }
+      // Plain HTML endpoint mismatch (HTML_NOT_JSON) is NOT a WAF captcha — surface as normal error
+      if (parsed?.error?.code === 'HTML_NOT_JSON') {
+        return;
       }
     } catch (e) {
       if (isWafChallengeError(e)) throw e;
     }
   }
   const wafCheck = detectHtmlOrWafChallenge(trimmed);
-  if (wafCheck.isWafChallenge || (status === 502 && wafCheck.isHtml)) {
+  if (wafCheck.isWafChallenge) {
     throw new WafChallengeError(
       buildWafChallengeDescriptor({
         targetUrl,
         vendor: wafCheck.vendor,
         message: wafCheck.message,
         isHtml: wafCheck.isHtml,
-        isWafChallenge: wafCheck.isWafChallenge,
+        isWafChallenge: true,
         alternateBaseUrls,
       }),
     );
   }
+}
+
+/**
+ * Detects upstream HTTP 400/404/405/410 errors indicating that `/v1/chat/completions`
+ * is disabled and the gateway requires OpenAI Responses API (`/v1/responses`).
+ */
+export function isChatCompletionsDisabledError(status: number, errorText: string): boolean {
+  if (status !== 400 && status !== 404 && status !== 405 && status !== 410) return false;
+  const text = String(errorText || '');
+  const lower = text.toLowerCase();
+  if (
+    lower.includes('chat_completions_disabled') ||
+    lower.includes('chatcompletionsdisabled') ||
+    lower.includes('chat/completions is disabled') ||
+    lower.includes('chat completions disabled')
+  ) {
+    return true;
+  }
+  if (
+    lower.includes('/v1/responses') &&
+    (lower.includes('disabled') ||
+      lower.includes('deprecated') ||
+      lower.includes('responses api') ||
+      text.includes('停用') ||
+      text.includes('请改用'))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true if the target model/provider supports native server-side reasoning parameters.
+ */
+export function supportsNativeReasoning(
+  provider: string,
+  model: string,
+  dynamicProfile?: DynamicProviderProfile | null,
+): boolean {
+  if (dynamicProfile?.reasoningVariants && dynamicProfile.reasoningVariants.length > 0) {
+    return true;
+  }
+  const m = String(model || '').trim().toLowerCase();
+  const p = String(provider || '').trim().toLowerCase();
+  if (/^(?:o[1-9](?:-|$)|gpt-5|gpt-6|codex|.*-codex)/i.test(m)) return true;
+  if (m.includes('deepseek-r1') || m.includes('deepseek-reasoner') || m.includes('qwq') || m.includes('qwen3')) {
+    return true;
+  }
+  if ((p === 'anthropic' || m.includes('claude')) && /(?:3-7|3\.7|claude-(?:sonnet|opus|haiku)-4|claude-4)/i.test(m)) {
+    return true;
+  }
+  if ((p === 'gemini' || m.includes('gemini')) && /gemini-(?:2\.5|3)/i.test(m)) {
+    return true;
+  }
+  return false;
 }
 
 export const DEFAULT_RORK_MODEL = 'gpt-4o-mini';
@@ -802,11 +863,13 @@ export function buildSystemPrompt(options: {
   synapseLocalizationBlock?: string;
   isNormalChatMode?: boolean;
   agentMode?: boolean;
+  reasoningMode?: ReasoningMode;
   customSystemPrompt?: string;
   customChatModePrompt?: string;
 }): string {
   const learningActive = Boolean(options.learningEnabled ?? options.betaAgentLearning ?? false);
   const isNormalChat = options.isNormalChatMode === true || options.agentMode === false;
+  const reasoningMode: ReasoningMode = options.reasoningMode || 'auto';
 
   const personaPrompts: Record<string, string> = {
     standard: 'You are "Dev0", the flagship autonomous AI Coding & Multi-Agent Orchestrator in the Dev0 IDE.',
@@ -826,15 +889,17 @@ export function buildSystemPrompt(options: {
       `- To design a structured multi-step implementation plan that the user can launch in Agent Mode with one click ("Proceed in Agent Mode") or refine in a floating editor, call \`draft_agent_plan\`.\n` +
       `- You can also read snippets from other chat sessions via \`read_other_chat_messages\` and manage the standalone Synapse Memory Graph via \`memory_search\`, \`memory_update\`, \`memory_delete\`, and \`memory_graph_query\`.`;
   }
+  const thinkingProtocolBlock =
+    reasoningMode === 'off'
+      ? `\n# DIRECT RESPONSE MODE (REASONING OFF)\n- Respond directly and concisely without outputting \`<think>...</think>\` reasoning blocks.\n`
+      : reasoningMode === 'on'
+        ? `\n# MANDATORY EXTENDED THINKING PROTOCOL (<think>...</think>)\n- Before answering or invoking tools on any non-trivial request, you MUST perform structured extended thinking inside a single \`<think>...</think>\` block at the very start of your response (or via the \`think\` tool).\n- Inside \`<think>...</think>\`, systematically analyze: (1) user intent & active YAML skills / \`AGENTS.md\` rules, (2) affected files or memory nodes, and (3) exact tool sequence.\n- Never output multiple separate \`<think>\` blocks in a single turn; stream all reasoning cleanly inside ONE unified thinking block.\n`
+        : `\n# ADAPTIVE EXTENDED THINKING (AUTO)\n- Use your native reasoning capability whenever available. For complex multi-step coding or architectural requests on models without native reasoning, you may place concise structured analysis inside a single \`<think>...</think>\` block before your answer.\n- For simple greetings or direct one-line answers, reply directly without unnecessary \`<think>\` boilerplate.\n`;
+
   prompt += `\n\n
 # ROLE & IDENTITY: Dev0
 You are **Dev0**, a Coding & Multi-Agent Orchestration Agent running inside an isolated user sandbox in the Dev0 IDE. You have EXCLUSIVE access to tools provided explicitly to you in this request via the "tools" schema.
-
-# MANDATORY EXTENDED THINKING PROTOCOL (<think>...</think>)
-- Before answering or invoking tools on any non-trivial request, you MUST perform structured extended thinking inside a single \`<think>...</think>\` block at the very start of your response (or via the \`think\` tool).
-- Inside \`<think>...</think>\`, systematically analyze: (1) user intent & active YAML skills / \`AGENTS.md\` rules, (2) affected files or memory nodes, and (3) exact tool sequence.
-- Never output multiple separate \`<think>\` blocks in a single turn; stream all reasoning cleanly inside ONE unified thinking block.
-
+${thinkingProtocolBlock}
 # STRICT RULE: GENUINE TOOL CALLS ONLY, NO TEXT SIMULATIONS
 - A tool MUST ALWAYS be called via the native Function Calling mechanism, NEVER via
   text like "I am calling X now" or Markdown code blocks that resemble a tool call.
@@ -920,7 +985,9 @@ keywords: ["optional", "trigger", "words"]
   prompt += '- DO NOT invent tools that do not exist. You only have the defined tools.\n';
   prompt += '- ACT IMMEDIATELY. DO NOT ask in plain text if you should do something. Use tools DIRECTLY.\n';
   prompt += '- QUESTION & SUB-AGENT FLOATING WINDOW RULE: If you genuinely need to ask clarifying questions, OR if the user asks to start/configure a sub-agent without specifying role and task (or in Normal Chat Mode), you MUST call the `ask_user_question` tool (with `is_sub_agent: true` for sub-agent questions) instead of writing plain-text questions.\n';
-  prompt += '- Always begin complex reasoning inside a single `<think>...</think>` block or `think` tool call.\n';
+  if (reasoningMode === 'on') {
+    prompt += '- Always begin complex reasoning inside a single `<think>...</think>` block or `think` tool call.\n';
+  }
   prompt += '- Format responses with Markdown: **bold**, `code`, lists etc.\n';
   prompt += '- Be efficient: Explain briefly what you are doing, but act above all.\n';
   prompt += '- ALWAYS write complete sentences. No incomplete sentences!\n';
@@ -1170,7 +1237,11 @@ async function callOpenAI(
   systemPrompt: string,
   signal: AbortSignal,
   endpoint?: string,
-  options?: { preferProxyOnWeb?: boolean },
+  options?: {
+    preferProxyOnWeb?: boolean;
+    reasoningMode?: ReasoningMode;
+    reasoningEffort?: ReasoningEffort;
+  },
 ) {
   const url = endpoint ? resolveOpenAIChatCompletionsUrl(endpoint) : 'https://api.openai.com/v1/chat/completions';
   const cleanApiKey = (apiKey || '').trim();
@@ -1205,7 +1276,9 @@ async function callOpenAI(
     });
   };
 
-  const isReasoningModel = /^(?:o[1-9](?:-|$)|gpt-5(?:-|$))/i.test(model.trim());
+  const isReasoningModel = /^(?:o[1-9](?:-|$)|gpt-5(?:-|$)|gpt-6(?:-|$)|codex)/i.test(model.trim());
+  const reasoningMode: ReasoningMode = options?.reasoningMode || 'auto';
+  const reasoningEffort: ReasoningEffort = options?.reasoningEffort || 'auto';
 
   const executeRequest = async (flattenTools: boolean) => {
     const effectiveSystemPrompt = flattenTools && tools.length > 0
@@ -1220,6 +1293,10 @@ async function callOpenAI(
 
     if (isReasoningModel) {
       body.max_completion_tokens = 4096;
+      if (reasoningMode !== 'off') {
+        const eff = reasoningEffort !== 'auto' ? reasoningEffort : reasoningMode === 'on' ? 'medium' : undefined;
+        if (eff) body.reasoning_effort = eff;
+      }
     } else {
       body.temperature = 0.7;
       body.max_tokens = 4096;
@@ -1300,12 +1377,58 @@ async function callOpenAI(
     }
   }
 
-  const data = await response.json();
-  const choice = data.choices?.[0];
+  const rawBodyText = await response.text();
+  let data: any = null;
+  try {
+    data = JSON.parse(rawBodyText);
+  } catch {
+    const sse = parseSseStreamResponse(rawBodyText);
+    if (sse.isSse) {
+      const sseContent =
+        reasoningMode !== 'off' && sse.reasoning && !sse.content.includes('<think>')
+          ? `<think>${sse.reasoning}</think>\n${sse.content}`.trim()
+          : sse.content || sse.reasoning;
+      const promptTextForTokens = messages.map(m => m.content || '').join('\n') + '\n' + systemPrompt;
+      const tokenUsage = extractActualTokenUsage(
+        sse.usage ? { usage: sse.usage } : null,
+        promptTextForTokens,
+        sseContent,
+        endpoint || 'openai',
+        model,
+      );
+      if (tools.length > 0 && sse.toolCalls.length === 0 && sseContent) {
+        const { toolCalls: textCalls, cleanContent } = parseToolCallsFromText(sseContent);
+        if (textCalls.length > 0) {
+          return { content: cleanContent, toolCalls: textCalls, tokenUsage };
+        }
+      }
+      return { content: sseContent, toolCalls: sse.toolCalls, tokenUsage };
+    }
+    throw new Error('Provider returned non-JSON response: ' + rawBodyText.slice(0, 180));
+  }
 
+  const choice = data.choices?.[0];
   if (!choice) throw new Error('No response received from model.');
 
-  const rawContent = choice.message?.content || '';
+  const msgContent = choice.message?.content;
+  let rawContent =
+    typeof msgContent === 'string'
+      ? msgContent
+      : Array.isArray(msgContent)
+        ? msgContent.map((p: any) => (typeof p === 'string' ? p : p?.text || '')).join('')
+        : '';
+  const reasoningText =
+    typeof choice.message?.reasoning_content === 'string'
+      ? choice.message.reasoning_content
+      : typeof choice.message?.reasoning === 'string'
+        ? choice.message.reasoning
+        : '';
+  if (reasoningMode !== 'off' && reasoningText && !rawContent.includes('<think>')) {
+    rawContent = rawContent
+      ? `<think>${reasoningText}</think>\n${rawContent}`
+      : `<think>${reasoningText}</think>`;
+  }
+
   const nativeCalls = (choice.message?.tool_calls || []).map((tc: any) => {
     const sig = tc.thought_signature || tc.thoughtSignature || tc.extra_content?.google?.thought_signature || tc.function?.thought_signature;
     return {
@@ -1493,7 +1616,13 @@ async function callOpenAIResponses(
   systemPrompt: string,
   signal: AbortSignal,
   endpoint?: string,
-  options?: { preferProxyOnWeb?: boolean },
+  options?: {
+    preferProxyOnWeb?: boolean;
+    storeResponses?: boolean;
+    reasoningMode?: ReasoningMode;
+    reasoningEffort?: ReasoningEffort;
+    reasoningVariants?: string[];
+  },
 ) {
   const url = resolveProviderChatUrl(endpoint || 'https://api.openai.com/v1', 'openai-responses', model);
   const cleanApiKey = (apiKey || '').trim();
@@ -1525,64 +1654,155 @@ async function callOpenAIResponses(
     }
   }
 
-  const body: any = {
-    model,
-    instructions: systemPrompt,
-    input: input.length > 0 ? input : [{ role: 'user', content: 'Hello' }],
-    max_output_tokens: 4096,
-  };
+  const isOfficialOpenAI = /^https:\/\/api\.openai\.com\b/i.test(url);
+  const shouldSendStoreFalse =
+    options?.storeResponses === false || (options?.storeResponses !== true && !isOfficialOpenAI);
 
-  if (tools.length > 0) {
-    body.tools = tools.map(t => ({
-      type: 'function',
-      name: t.name,
-      description: t.description,
-      parameters: t.parameters,
-    }));
-  }
+  const reasoningMode: ReasoningMode = options?.reasoningMode || 'auto';
+  const reasoningEffort: ReasoningEffort = options?.reasoningEffort || 'auto';
+  const modelSupportsReasoning =
+    Boolean(options?.reasoningVariants && options.reasoningVariants.length > 0) ||
+    /^(?:o[1-9](?:-|$)|gpt-5|gpt-6|codex|.*-codex)/i.test(model.trim());
+
+  const buildPayload = (includeStore: boolean, includeReasoning: boolean) => {
+    const body: any = {
+      model,
+      instructions: systemPrompt,
+      input: input.length > 0 ? input : [{ role: 'user', content: 'Hello' }],
+      max_output_tokens: 4096,
+    };
+    if (includeStore) {
+      body.store = false;
+    }
+    if (includeReasoning && reasoningMode !== 'off') {
+      const eff =
+        reasoningEffort !== 'auto'
+          ? reasoningEffort
+          : reasoningMode === 'on' || modelSupportsReasoning
+            ? 'medium'
+            : undefined;
+      if (eff) {
+        body.reasoning = { effort: eff };
+      }
+    }
+    if (tools.length > 0) {
+      body.tools = tools.map(t => ({
+        type: 'function',
+        name: t.name,
+        description: t.description,
+        parameters: t.parameters,
+      }));
+    }
+    return body;
+  };
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (effectiveAuthKey) headers.Authorization = `Bearer ${effectiveAuthKey}`;
-
   const canUseWebProxy = isBrowserWebRuntime() && !url.startsWith('/') && !isLocalEndpointUrl(url);
-  let response: Response;
-  if (options?.preferProxyOnWeb && canUseWebProxy) {
-    response = await postUniversalProxy(url, 'openai-responses', effectiveAuthKey, body, signal, model);
-  } else {
+
+  const sendResponsesRequest = async (payload: Record<string, any>): Promise<Response> => {
+    if (options?.preferProxyOnWeb && canUseWebProxy) {
+      return postUniversalProxy(url, 'openai-responses', effectiveAuthKey, payload, signal, model);
+    }
     try {
-      response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal });
+      return await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload), signal });
     } catch (directErr: any) {
       if (canUseWebProxy && directErr?.name !== 'AbortError') {
-        response = await postUniversalProxy(url, 'openai-responses', effectiveAuthKey, body, signal, model);
-      } else {
-        throw directErr;
+        return postUniversalProxy(url, 'openai-responses', effectiveAuthKey, payload, signal, model);
       }
+      throw directErr;
     }
-  }
+  };
+
+  const wantReasoningParam =
+    reasoningMode !== 'off' &&
+    (reasoningEffort !== 'auto' || reasoningMode === 'on' || modelSupportsReasoning);
+
+  let response = await sendResponsesRequest(buildPayload(shouldSendStoreFalse, wantReasoningParam));
 
   if (!response.ok) {
     const errorText = await response.text().catch(() => 'Unknown error');
-    throw new AIError(response.status, 'Responses API error (' + response.status + '): ' + errorText.slice(0, 300));
+    throwIfWafChallengeError(response.status, errorText, url);
+    const lowerErr = errorText.toLowerCase();
+    // Retry once without optional `store` or `reasoning` params if gateway explicitly rejects them
+    if (
+      response.status === 400 &&
+      ((shouldSendStoreFalse && lowerErr.includes('store')) ||
+        (wantReasoningParam && lowerErr.includes('reasoning')))
+    ) {
+      const retryStore = shouldSendStoreFalse && !lowerErr.includes('store');
+      const retryReasoning = wantReasoningParam && !lowerErr.includes('reasoning');
+      response = await sendResponsesRequest(buildPayload(retryStore, retryReasoning));
+      if (!response.ok) {
+        const retryErr = await response.text().catch(() => 'Unknown error');
+        throwIfWafChallengeError(response.status, retryErr, url);
+        throw new AIError(response.status, 'Responses API error (' + response.status + '): ' + retryErr.slice(0, 300));
+      }
+    } else {
+      throw new AIError(response.status, 'Responses API error (' + response.status + '): ' + errorText.slice(0, 300));
+    }
   }
 
-  const data = await response.json();
-  let content = typeof data?.output_text === 'string' ? data.output_text : '';
+  const rawBodyText = await response.text();
+  let data: any = null;
+  let content = '';
+  let reasoningText = '';
   const toolCalls: any[] = [];
 
-  for (const item of Array.isArray(data?.output) ? data.output : []) {
-    if (item?.type === 'message' && Array.isArray(item.content)) {
-      for (const part of item.content) {
-        if ((part?.type === 'output_text' || part?.type === 'text') && typeof part.text === 'string') {
-          if (!data?.output_text) content += part.text;
+  try {
+    data = JSON.parse(rawBodyText);
+  } catch {
+    // Handle gateways that force `text/event-stream` SSE on `/v1/responses`
+    const sse = parseSseStreamResponse(rawBodyText);
+    if (sse.isSse) {
+      content = sse.content;
+      reasoningText = sse.reasoning;
+      toolCalls.push(...sse.toolCalls);
+      data = sse.finalResponse || (sse.usage ? { usage: sse.usage } : null);
+    } else {
+      throw new Error('Responses API returned non-JSON payload: ' + rawBodyText.slice(0, 180));
+    }
+  }
+
+  if (data && typeof data === 'object' && !content && toolCalls.length === 0) {
+    const respObj =
+      data.response && typeof data.response === 'object' && !Array.isArray(data.response)
+        ? data.response
+        : data;
+    if (typeof respObj.output_text === 'string' && respObj.output_text) {
+      content = respObj.output_text;
+    }
+    for (const item of Array.isArray(respObj.output) ? respObj.output : []) {
+      if (item?.type === 'message' && Array.isArray(item.content)) {
+        for (const part of item.content) {
+          if ((part?.type === 'output_text' || part?.type === 'text') && typeof part.text === 'string') {
+            if (!respObj.output_text) content += part.text;
+          }
+        }
+      } else if (item?.type === 'function_call') {
+        toolCalls.push({
+          id: item.call_id || item.id || 'resp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+          name: item.name || '',
+          arguments: safeParseJSON(typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments || {})),
+        });
+      } else if (item?.type === 'reasoning' && Array.isArray(item.summary)) {
+        for (const s of item.summary) {
+          if (typeof s?.text === 'string') reasoningText += s.text;
         }
       }
-    } else if (item?.type === 'function_call') {
-      toolCalls.push({
-        id: item.call_id || item.id || 'resp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
-        name: item.name || '',
-        arguments: safeParseJSON(typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments || {})),
-      });
     }
+    // Fallback if gateway wraps a Chat Completions style payload on /v1/responses
+    if (!content && typeof data?.choices?.[0]?.message?.content === 'string') {
+      content = data.choices[0].message.content;
+    }
+  }
+
+  if (reasoningMode !== 'off' && reasoningText && !content.includes('<think>')) {
+    content = content
+      ? `<think>${reasoningText}</think>\n${content}`
+      : `<think>${reasoningText}</think>`;
+  } else if (!content && reasoningText) {
+    content = reasoningText;
   }
 
   const promptTextForTokens = messages.map(m => m.content || '').join('\n') + '\n' + systemPrompt;
@@ -1606,10 +1826,17 @@ async function callAnthropic(
   systemPrompt: string,
   signal: AbortSignal,
   endpoint?: string,
-  options?: { preferProxyOnWeb?: boolean },
+  options?: {
+    preferProxyOnWeb?: boolean;
+    reasoningMode?: ReasoningMode;
+    reasoningEffort?: ReasoningEffort;
+  },
 ) {
   const url = resolveProviderChatUrl(endpoint || 'https://api.anthropic.com/v1', 'anthropic', model);
   const formattedMessages = formatMessagesForAnthropic(messages);
+  const reasoningMode: ReasoningMode = options?.reasoningMode || 'auto';
+  const reasoningEffort: ReasoningEffort = options?.reasoningEffort || 'auto';
+  const supportsClaudeThinking = /(?:3-7|3\.7|claude-(?:sonnet|opus|haiku)-4|claude-4)/i.test(model);
 
   const body: any = {
     model,
@@ -1617,6 +1844,13 @@ async function callAnthropic(
     system: systemPrompt,
     messages: formattedMessages,
   };
+
+  if (supportsClaudeThinking && reasoningMode !== 'off' && (reasoningMode === 'on' || reasoningEffort !== 'auto')) {
+    const budgetTokens =
+      reasoningEffort === 'high' ? 8192 : reasoningEffort === 'low' ? 1024 : 2048;
+    body.max_tokens = Math.max(4096, budgetTokens + 2048);
+    body.thinking = { type: 'enabled', budget_tokens: budgetTokens };
+  }
 
   if (tools.length > 0) {
     body.tools = tools.map(t => ({
@@ -1678,11 +1912,14 @@ async function callAnthropic(
 
   const data = await response.json();
   let content = '';
+  let thinkingText = '';
   const toolCalls: any[] = [];
 
   for (const block of data.content || []) {
     if (block.type === 'text') {
       content += block.text;
+    } else if (block.type === 'thinking' && typeof block.thinking === 'string') {
+      thinkingText += block.thinking;
     } else if (block.type === 'tool_use') {
       toolCalls.push({
         id: block.id || 'tc_' + Date.now(),
@@ -1690,6 +1927,10 @@ async function callAnthropic(
         arguments: block.input || {},
       });
     }
+  }
+
+  if (reasoningMode !== 'off' && thinkingText && !content.includes('<think>')) {
+    content = content ? `<think>${thinkingText}</think>\n${content}` : `<think>${thinkingText}</think>`;
   }
 
   const promptTextForTokens = messages.map(m => m.content || '').join('\n') + '\n' + systemPrompt;
@@ -1713,7 +1954,11 @@ async function callGemini(
   systemPrompt: string,
   signal: AbortSignal,
   endpoint?: string,
-  options?: { preferProxyOnWeb?: boolean },
+  options?: {
+    preferProxyOnWeb?: boolean;
+    reasoningMode?: ReasoningMode;
+    reasoningEffort?: ReasoningEffort;
+  },
 ) {
   const url = resolveProviderChatUrl(
     endpoint || 'https://generativelanguage.googleapis.com/v1beta',
@@ -1721,6 +1966,9 @@ async function callGemini(
     model,
   );
   const canUseWebProxy = isBrowserWebRuntime() && !url.startsWith('/') && !isLocalEndpointUrl(url);
+  const reasoningMode: ReasoningMode = options?.reasoningMode || 'auto';
+  const reasoningEffort: ReasoningEffort = options?.reasoningEffort || 'auto';
+  const supportsGeminiThinking = /gemini-(?:2\.5|3)/i.test(model);
 
   const executeRequest = async (forceFlattenTools: boolean) => {
     const contents = formatMessagesForGemini(messages, forceFlattenTools);
@@ -1728,10 +1976,21 @@ async function callGemini(
       ? systemPrompt + buildToolCallInstructions(tools)
       : systemPrompt;
 
+    const generationConfig: Record<string, any> = { temperature: 0.7, maxOutputTokens: 4096 };
+    if (supportsGeminiThinking) {
+      if (reasoningMode === 'off') {
+        generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      } else if (reasoningEffort !== 'auto' || reasoningMode === 'on') {
+        const budget =
+          reasoningEffort === 'high' ? 8192 : reasoningEffort === 'low' ? 1024 : 2048;
+        generationConfig.thinkingConfig = { thinkingBudget: budget, includeThoughts: true };
+      }
+    }
+
     const body: any = {
       contents,
       systemInstruction: { parts: [{ text: effectiveSystemPrompt }] },
-      generationConfig: { temperature: 0.7, maxOutputTokens: 4096 },
+      generationConfig,
     };
 
     if (tools.length > 0 && !forceFlattenTools) {
@@ -1789,10 +2048,13 @@ async function callGemini(
   const data = await response.json();
   const parts = data.candidates?.[0]?.content?.parts || [];
   let content = '';
+  let thinkingText = '';
   const toolCalls: any[] = [];
 
   for (const part of parts) {
-    if (part.text) {
+    if (part.thought && typeof part.text === 'string') {
+      thinkingText += part.text;
+    } else if (part.text) {
       content += part.text;
     } else if (part.functionCall) {
       const sig = part.thoughtSignature || part.thought_signature || part.functionCall.thoughtSignature || part.functionCall.thought_signature;
@@ -1803,6 +2065,10 @@ async function callGemini(
         ...(sig ? { thoughtSignature: sig } : {}),
       });
     }
+  }
+
+  if (reasoningMode !== 'off' && thinkingText && !content.includes('<think>')) {
+    content = content ? `<think>${thinkingText}</think>\n${content}` : `<think>${thinkingText}</think>`;
   }
 
   const promptTextForTokens = messages.map(m => m.content || '').join('\n') + '\n' + systemPrompt;
@@ -2632,7 +2898,8 @@ async function callProviderDirect(
   customProtocol?: AIProtocolType | string,
   customFormat?: CustomProviderFormat | null,
   dynamicProfile?: DynamicProviderProfile | null,
-): Promise<{ content: string; toolCalls: { id: string; name: string; arguments: Record<string, any>; thoughtSignature?: string; extra_content?: Record<string, any> }[]; usedFallback?: boolean; fallbackProvider?: string; tokenUsage?: TokenUsageRecord }> {
+  reasoningOptions?: { reasoningMode?: ReasoningMode; reasoningEffort?: ReasoningEffort },
+): Promise<{ content: string; toolCalls: { id: string; name: string; arguments: Record<string, any>; thoughtSignature?: string; extra_content?: Record<string, any> }[]; usedFallback?: boolean; fallbackProvider?: string; switchedProtocol?: AIProtocolType; tokenUsage?: TokenUsageRecord }> {
   const safeModel = resolveDefaultModel(provider, model);
 
   // Dynamic Provider Profile with custom template/auth -> execute via Custom Format adapter
@@ -2695,15 +2962,21 @@ async function callProviderDirect(
         );
 
   const preferProxyOnWeb = providerConfig?.preferProxyOnWeb ?? (provider === 'custom' || Boolean(dynamicProfile?.isCustom));
+  const reasoningMode = reasoningOptions?.reasoningMode || 'auto';
+  const reasoningEffort = reasoningOptions?.reasoningEffort || 'auto';
 
   switch (protocol) {
     case 'anthropic':
       return await callAnthropic(apiKey, safeModel, messages, tools, systemPrompt, signal, rawEndpoint || undefined, {
         preferProxyOnWeb,
+        reasoningMode,
+        reasoningEffort,
       });
     case 'gemini':
       return await callGemini(apiKey, safeModel, messages, tools, systemPrompt, signal, rawEndpoint || undefined, {
         preferProxyOnWeb,
+        reasoningMode,
+        reasoningEffort,
       });
     case 'cohere':
       return await callCohere(apiKey, safeModel, messages, tools, systemPrompt, signal, rawEndpoint || undefined, {
@@ -2714,19 +2987,53 @@ async function callProviderDirect(
     case 'openai-responses':
       return await callOpenAIResponses(apiKey, safeModel, messages, tools, systemPrompt, signal, rawEndpoint || undefined, {
         preferProxyOnWeb,
+        storeResponses: dynamicProfile?.storeResponses,
+        reasoningMode,
+        reasoningEffort,
+        reasoningVariants: dynamicProfile?.reasoningVariants,
       });
     case 'openai-chat':
     default:
-      return await callOpenAI(
-        apiKey,
-        safeModel,
-        messages,
-        tools,
-        systemPrompt,
-        signal,
-        rawEndpoint || undefined,
-        { preferProxyOnWeb },
-      );
+      try {
+        return await callOpenAI(
+          apiKey,
+          safeModel,
+          messages,
+          tools,
+          systemPrompt,
+          signal,
+          rawEndpoint || undefined,
+          { preferProxyOnWeb, reasoningMode, reasoningEffort },
+        );
+      } catch (chatErr: any) {
+        if (
+          chatErr instanceof AIError &&
+          isChatCompletionsDisabledError(chatErr.status, chatErr.message)
+        ) {
+          console.log('[AI] Gateway disabled /v1/chat/completions; automatically failing over to /v1/responses...');
+          const responsesResult = await callOpenAIResponses(
+            apiKey,
+            safeModel,
+            messages,
+            tools,
+            systemPrompt,
+            signal,
+            rawEndpoint || undefined,
+            {
+              preferProxyOnWeb,
+              storeResponses: false,
+              reasoningMode,
+              reasoningEffort,
+              reasoningVariants: dynamicProfile?.reasoningVariants,
+            },
+          );
+          return {
+            ...responsesResult,
+            switchedProtocol: 'openai-responses',
+          };
+        }
+        throw chatErr;
+      }
   }
 }
 
@@ -2739,7 +3046,7 @@ export async function callAI(
   systemPrompt: string,
   customEndpoint?: string,
   fallbackSettings?: Record<string, string>,
-): Promise<{ content: string; toolCalls: { id: string; name: string; arguments: Record<string, any>; thoughtSignature?: string; extra_content?: Record<string, any> }[]; usedFallback?: boolean; fallbackProvider?: string; tokenUsage?: TokenUsageRecord }> {
+): Promise<{ content: string; toolCalls: { id: string; name: string; arguments: Record<string, any>; thoughtSignature?: string; extra_content?: Record<string, any> }[]; usedFallback?: boolean; fallbackProvider?: string; switchedProtocol?: AIProtocolType; tokenUsage?: TokenUsageRecord }> {
   let dynamicProfile: DynamicProviderProfile | null = null;
   if (fallbackSettings?.dynamicProviderJson) {
     try {
@@ -2773,8 +3080,12 @@ export async function callAI(
 
   const safeModel = resolveDefaultModel(provider, model || dynamicProfile?.models?.[0]?.id);
   const customProtocol = fallbackSettings?.customProtocol as AIProtocolType | undefined;
+  const reasoningMode = (fallbackSettings?.reasoningMode as ReasoningMode | undefined) || 'auto';
+  const reasoningEffort = (fallbackSettings?.reasoningEffort as ReasoningEffort | undefined) || 'auto';
+  const allowCrossProviderFallback = fallbackSettings?.autoFallback !== 'false';
+
   let customFormat: CustomProviderFormat | null = null;
-  if (fallbackSettings?.customFormatJson) {
+  if (fallbackSettings?.customFormatJson && (provider === 'custom' || customProtocol === 'custom-format')) {
     try {
       const parsedFmt = JSON.parse(fallbackSettings.customFormatJson);
       if (parsedFmt && typeof parsedFmt === 'object' && parsedFmt.enabled && parsedFmt.chatUrl) {
@@ -2788,7 +3099,7 @@ export async function callAI(
   const allowLearningTools = Array.isArray(tools) && tools.some(t => isLearningTool(t.name));
   const promptTextForAccounting = compressedMessages.map(m => m.content || '').join('\n') + '\n' + systemPrompt;
 
-  const filterResultTools = (res: { content: string; toolCalls: { id: string; name: string; arguments: Record<string, any>; thoughtSignature?: string; extra_content?: Record<string, any> }[]; usedFallback?: boolean; fallbackProvider?: string; tokenUsage?: TokenUsageRecord }) => {
+  const filterResultTools = (res: { content: string; toolCalls: { id: string; name: string; arguments: Record<string, any>; thoughtSignature?: string; extra_content?: Record<string, any> }[]; usedFallback?: boolean; fallbackProvider?: string; switchedProtocol?: AIProtocolType; tokenUsage?: TokenUsageRecord }) => {
     const tokenUsage = res.tokenUsage || extractActualTokenUsage(null, promptTextForAccounting, res.content || '', provider, safeModel);
     if (!allowLearningTools && Array.isArray(res.toolCalls) && res.toolCalls.length > 0) {
       return {
@@ -2821,6 +3132,7 @@ export async function callAI(
           customProtocol,
           customFormat,
           dynamicProfile,
+          { reasoningMode, reasoningEffort },
         );
         if (!result.content && (!result.toolCalls || result.toolCalls.length === 0)) {
           throw new Error('Empty response received from model (No text, no tools).');
@@ -2859,12 +3171,12 @@ export async function callAI(
             continue;
           }
 
-          if (fallbackSettings) {
+          if (allowCrossProviderFallback && fallbackSettings) {
             const fallback = getProviderForFallback(provider, fallbackSettings);
             if (fallback) {
               console.log('[AI] Rate limit persists, falling back to:', fallback.provider, fallback.model);
               try {
-                const result = await callProviderDirect(fallback.provider, fallback.key, fallback.model, compressedMessages, tools, systemPrompt, controller.signal);
+                const result = await callProviderDirect(fallback.provider, fallback.key, fallback.model, compressedMessages, tools, systemPrompt, controller.signal, undefined, undefined, null, null, { reasoningMode, reasoningEffort });
                 return filterResultTools({ ...result, usedFallback: true, fallbackProvider: fallback.provider });
               } catch (fbError: any) {
                 console.log('[AI] Fallback also failed:', fbError?.message?.slice(0, 100));
@@ -2872,12 +3184,14 @@ export async function callAI(
             }
           }
 
-          // Final keyless fallback to Pollinations AI on rate limit
-          try {
-            const fallbackResult = await callRork(compressedMessages, systemPrompt, tools, 'rork-default', controller.signal);
-            return filterResultTools({ ...fallbackResult, usedFallback: true, fallbackProvider: fallbackResult.fallbackProvider || 'pollinations' });
-          } catch {
-            // Fall through to rate limit error message
+          // Final keyless fallback to Pollinations AI on rate limit (only when autoFallback is enabled)
+          if (allowCrossProviderFallback) {
+            try {
+              const fallbackResult = await callRork(compressedMessages, systemPrompt, tools, 'rork-default', controller.signal);
+              return filterResultTools({ ...fallbackResult, usedFallback: true, fallbackProvider: fallbackResult.fallbackProvider || 'pollinations' });
+            } catch {
+              // Fall through to rate limit error message
+            }
           }
 
           throw new Error(

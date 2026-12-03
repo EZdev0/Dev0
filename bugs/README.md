@@ -12,6 +12,7 @@ This directory documents all diagnosed bugs, token-consumption bottlenecks, depr
 | **BUG-02** | [Rork Toolkit SDK Deprecation Warnings & Metro Disconnect (1006)](./BUG_02_RORK_DEPRECATION_AND_METRO_1006.md) | High | Resolved | `providers/ChatProvider.tsx`, `scripts/patch-modules.js` |
 | **BUG-03** | [Custom Models CORS NetworkError & Cross-Platform WebView/Wasm Preview](./BUG_03_CUSTOM_MODELS_CORS_AND_WEBVIEW_WASM.md) | High | Resolved | `app/api/models+api.ts`, `app/(tabs)/settings/index.tsx`, `components/HTMLPreview.tsx` |
 | **BUG-04** | [Question Tool Guard, Sub-Agent Relay & Netlify Build Hardening](./BUG_04_QUESTION_TOOL_AND_NETLIFY_BUILD.md) | Critical | Resolved | `utils/subagent-question-relay.ts`, `providers/ChatProvider.tsx`, `netlify.toml` |
+| **BUG-05** | [Provider URL Truncation, WAF False Positives, Responses API SSE & Failover, Reasoning Controls & Firebase](./BUG_05_PROVIDER_RESPONSES_API_WAF_FALSE_POSITIVE_AND_FIREBASE.md) | Critical | Resolved | `utils/url-safety.ts`, `utils/custom-adapter.ts`, `utils/provider-registry.ts`, `utils/ai-service.ts`, `app/api/models+api.ts`, `app/api/openai-proxy+api.ts` |
 
 > 📖 For the complete v1.9 Security & Architecture Audit in English and German, see **[docs/AUDIT_REPORT.md](../docs/AUDIT_REPORT.md)** (EN) and **[docs/AUDIT_REPORT.de.md](../docs/AUDIT_REPORT.de.md)** (DE).
 

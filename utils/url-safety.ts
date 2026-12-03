@@ -228,6 +228,47 @@ export function resolveOpenAIModelsUrl(rawEndpoint: string): string {
   return `${stripped}/v1/models`;
 }
 
+/**
+ * Resolves a provider's optional `modelsUrl` (or auxiliary path) against its `baseUrl`.
+ * - Empty `candidateUrl` -> returns `''` (caller falls back to auto-probing `baseUrl`).
+ * - Full `http://` or `https://` URL -> preserved verbatim (never truncated).
+ * - Root-relative path (e.g. `/v1/models`) -> resolved against `baseUrl`'s origin.
+ * - Relative path (e.g. `models`) -> resolved against `baseUrl`.
+ */
+export function resolveRelativeProviderUrl(
+  baseUrl: string,
+  candidateUrl?: string | null,
+): string {
+  const rawCandidate = String(candidateUrl || '').trim();
+  if (!rawCandidate) return '';
+
+  // Self-heal common typo prefixes
+  if (rawCandidate.startsWith('ttps://')) return 'https://' + rawCandidate.slice(7);
+  if (rawCandidate.startsWith('ttp://')) return 'http://' + rawCandidate.slice(6);
+
+  // Full absolute http(s) URL -> preserve verbatim (never strip or truncate path/query!)
+  if (/^https?:\/\//i.test(rawCandidate)) {
+    return rawCandidate;
+  }
+
+  // Resolve relative path against baseUrl when available
+  const cleanBase = normalizeCandidateScheme(baseUrl);
+  if (cleanBase && /^https?:\/\//i.test(cleanBase)) {
+    try {
+      const parsedBase = new URL(cleanBase);
+      if (rawCandidate.startsWith('/')) {
+        return `${parsedBase.origin}${rawCandidate}`;
+      }
+      const baseWithSlash = cleanBase.endsWith('/') ? cleanBase : `${cleanBase}/`;
+      return new URL(rawCandidate, baseWithSlash).toString();
+    } catch {
+      // Fall through
+    }
+  }
+
+  return rawCandidate;
+}
+
 export type ResolvedProtocolType =
   | 'openai-chat'
   | 'openai-responses'

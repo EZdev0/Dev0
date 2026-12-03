@@ -93,15 +93,22 @@ describe('Dev0 v1.8 — Extra YAML Learning, .ZIP Skill Pack Importer, Corrupted
   });
 
   it('enforces Forced Extended Thinking (<think>...</think>), removes legacy 5 Identity Files, and enforces Normal Chat Mode Sub-Agent Floating Menu in buildSystemPrompt', () => {
-    const promptNormal = buildSystemPrompt({
+    const promptAuto = buildSystemPrompt({
       persona: 'coder',
       isNormalChatMode: true,
     });
+    const promptForced = buildSystemPrompt({
+      persona: 'coder',
+      isNormalChatMode: true,
+      reasoningMode: 'on',
+    });
 
-    expect(promptNormal.includes('MANDATORY EXTENDED THINKING')).toBe(true);
-    expect(promptNormal.includes('<think>')).toBe(true);
-    expect(promptNormal.includes('SOUL.md')).toBe(false);
-    expect(promptNormal.includes('IDENTITY.md')).toBe(false);
-    expect(promptNormal.includes('Sub-Agent Configuration Floating Modal')).toBe(true);
+    expect(promptAuto.includes('ADAPTIVE EXTENDED THINKING')).toBe(true);
+    expect(promptAuto.includes('<think>')).toBe(true);
+    expect(promptForced.includes('MANDATORY EXTENDED THINKING')).toBe(true);
+    expect(promptForced.includes('<think>')).toBe(true);
+    expect(promptAuto.includes('SOUL.md')).toBe(false);
+    expect(promptAuto.includes('IDENTITY.md')).toBe(false);
+    expect(promptAuto.includes('Sub-Agent Configuration Floating Modal')).toBe(true);
   });
 });

@@ -33,6 +33,7 @@ import {
   ResolvedProtocolType,
   resolveOpenAIModelsUrl,
   resolveProviderModelsUrl,
+  resolveRelativeProviderUrl,
   safeServerFetch,
   validateOutboundUrl,
 } from '@/utils/url-safety';
@@ -129,9 +130,13 @@ function buildRootModelsUrl(rawEndpoint: string): string {
 
 function buildDiagnosticHint(attempts: ModelProbeAttempt[]): string {
   if (attempts.length === 0) return 'Enter a valid https:// endpoint URL to discover models.';
-  const wafAttempt = attempts.find(a => a.wafVendor);
-  if (wafAttempt) {
-    return `Blocked by ${wafAttempt.wafVendor}: the provider returned an HTML Captcha/Webpage instead of JSON. Cloud server proxy IPs are being challenged by the upstream firewall. Try "Direct Browser Test" (uses your own IP if CORS is allowed) or switch to a provider without datacenter WAF blocking.`;
+  const realWafAttempt = attempts.find(a => a.wafVendor && a.wafVendor !== 'HTML Web Page');
+  if (realWafAttempt) {
+    return `Blocked by ${realWafAttempt.wafVendor}: the provider returned an HTML Captcha/WAF challenge instead of JSON. Try "Solve Captcha / Verify & Retry" or "Direct Browser Test".`;
+  }
+  const plainHtmlAttempt = attempts.find(a => a.wafVendor === 'HTML Web Page');
+  if (plainHtmlAttempt) {
+    return 'Endpoint returned a regular HTML webpage instead of JSON. Verify the exact API path (e.g. /v1/models or leave Models URL blank to auto-probe) — this is not a Captcha block.';
   }
   const statuses = attempts.map(a => a.status);
   if (statuses.includes(401)) {
@@ -227,13 +232,13 @@ async function runSingleProbe(
       };
     }
 
-    if (wafCheck.isWafChallenge || wafCheck.isHtml) {
+    if (wafCheck.isWafChallenge) {
       const wafChallenge = buildWafChallengeDescriptor({
         targetUrl: urlCheck.normalizedUrl,
         vendor: wafCheck.vendor,
         message: wafCheck.message,
         isHtml: wafCheck.isHtml,
-        isWafChallenge: wafCheck.isWafChallenge,
+        isWafChallenge: true,
       });
       return {
         ok: false,
@@ -249,8 +254,29 @@ async function runSingleProbe(
           ok: false,
           latencyMs,
           modelCount: 0,
-          wafVendor: wafCheck.vendor || 'HTML Web Page',
-          errorPreview: wafCheck.message || `Expected JSON, received HTML (${wafCheck.vendor})`,
+          wafVendor: wafCheck.vendor || 'Web Application Firewall (Captcha)',
+          errorPreview: wafCheck.message || `Blocked by ${wafCheck.vendor || 'WAF Captcha'}`,
+        },
+      };
+    }
+
+    if (wafCheck.isHtml) {
+      return {
+        ok: false,
+        status: upstream.status,
+        data: [],
+        rawPreview: redactedPreview,
+        attempt: {
+          url: urlCheck.normalizedUrl,
+          protocol: spec.protocol,
+          authStyle,
+          status: upstream.status,
+          ok: false,
+          latencyMs,
+          modelCount: 0,
+          wafVendor: 'HTML Web Page',
+          errorPreview:
+            'Endpoint returned website HTML instead of API JSON (not a Captcha). Check the API base path or leave Models URL blank to auto-probe.',
         },
       };
     }
@@ -328,6 +354,7 @@ export async function POST(req: Request): Promise<Response> {
   try {
     const body = await req.json().catch(() => ({}));
     const rawEndpoint = typeof body?.endpoint === 'string' ? body.endpoint.trim() : '';
+    const rawBaseUrl = typeof body?.baseUrl === 'string' ? body.baseUrl.trim() : '';
     const apiKey = typeof body?.apiKey === 'string' ? body.apiKey.trim() : '';
     const rawProtocol = typeof body?.protocol === 'string' ? body.protocol.trim() : 'auto';
     const customFormat =
@@ -338,10 +365,21 @@ export async function POST(req: Request): Promise<Response> {
       ? body.alternateBaseUrls.map((u: any) => String(u || '').trim()).filter(Boolean)
       : [];
 
-    const effectiveEndpoint =
+    const anchorBase =
+      rawBaseUrl ||
+      (customFormat?.chatUrl ? String(customFormat.chatUrl).trim() : '') ||
+      (/^https?:\/\//i.test(rawEndpoint) ? rawEndpoint : '');
+
+    const resolvedCustomModelsUrl =
       rawProtocol === 'custom-format' && customFormat?.modelsUrl
-        ? String(customFormat.modelsUrl).trim()
-        : rawEndpoint;
+        ? resolveRelativeProviderUrl(anchorBase, String(customFormat.modelsUrl).trim())
+        : '';
+
+    const resolvedEndpointInput = rawEndpoint.startsWith('/')
+      ? resolveRelativeProviderUrl(anchorBase, rawEndpoint)
+      : rawEndpoint;
+
+    const effectiveEndpoint = resolvedCustomModelsUrl || resolvedEndpointInput || anchorBase;
 
     if (!effectiveEndpoint) {
       return Response.json(
@@ -397,7 +435,7 @@ export async function POST(req: Request): Promise<Response> {
     };
 
     // 1. Primary spec (explicit Custom Format or resolved protocol)
-    if (customFormat && (rawProtocol === 'custom-format' || customFormat.enabled)) {
+    if (customFormat && rawProtocol === 'custom-format') {
       enqueue({
         url: urlCheck.normalizedUrl,
         protocol: 'custom-format',

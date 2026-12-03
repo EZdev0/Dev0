@@ -12,6 +12,8 @@ Dev0 ships with starter presets for convenience, but **no provider is hardcoded 
 | Source Format | How to Import | What Dev0 Extracts |
 |---|---|---|
 | **Dev0 JSON Profile / Bundle** | Paste JSON or upload `.json` | Full `DynamicProviderProfile` (name, protocol, base URL, alternate fallback URLs, auth header, extra headers, custom body/response paths, default models) |
+| **`opencode.json` Config** | Paste JSON or upload `opencode.json` | Provider base URL (`options.baseURL`), API key, `openai-responses` inference, `store: false`, model list, and `reasoningVariants` |
+| **Codex CLI `config.toml`** | Paste TOML or upload `.toml` | `[model_providers.*]` `base_url`, `wire_api = "responses"`, `model`, and stateless Responses mode (`storeResponses: false`) |
 | **Open Catalog (`models.dev/api.json`)** | Paste JSON or upload catalog export | Provider ID, display name, API base URL, model list, docs URL |
 | **LiteLLM `model_list` JSON** | Paste JSON array or `{ "model_list": [...] }` | Groups models by `api_base`, infers protocol, creates clean provider profiles automatically |
 | **cURL / JavaScript / Python / Raw URL** | Paste snippet or upload `.sh` / `.js` / `.py` / `.txt` | Declaratively parses endpoint URL, HTTP method, auth header style, extra headers, model ID, and JSON request body template without executing code |
@@ -55,7 +57,16 @@ Dev0 supports all major AI wire protocols across both live model discovery (`/ap
 | `ollama` | `/api/chat` (auto-fallback to `/v1/chat/completions`) | `/api/tags` (auto-fallback to `/v1/models`) | Optional / None |
 | `custom-format` | User-defined `chatUrl` (supports `{{model}}`) | User-defined `modelsUrl` (or auto-probe) | `Bearer`, `x-api-key`, `x-goog-api-key`, custom header, or `None` |
 
-> **URL Normalization Guarantee:** Pasting a full URL such as `https://api.example.com/v1/models` or `https://api.example.com/v1/chat/completions` resolves cleanly to both chat and models endpoints without producing duplicate `/v1/v1` segments.
+> **URL Normalization & Relative Path Guarantee:** Pasting a full URL such as `https://api.example.com/v1/models` or `https://api.example.com/v1/chat/completions` preserves the full URL verbatim without truncation or duplicate `/v1/v1` segments. Relative `modelsUrl` paths such as `/v1/models` are resolved automatically against the provider's `baseUrl` origin via `resolveRelativeProviderUrl`.
+
+### 2.1 Responses API (`openai-responses`) SSE Parsing & Automatic Failover
+- **Stateless `store: false` & SSE Stream Parsing:** Custom and Codex-style `/v1/responses` gateways default to `store: false` (retrying automatically without `store` if rejected) and parse both JSON (`output_text`, `output[]`, nested `response.output[]`, reasoning summaries) and `text/event-stream` SSE (`response.output_text.delta`, `response.reasoning_summary_text.delta`, `response.function_call_arguments.*`, `response.completed`).
+- **Automatic `chat_completions_disabled` Failover:** If an `openai-chat` gateway returns HTTP 400 indicating `/v1/chat/completions` is disabled in favor of `/v1/responses`, Dev0 transparently retries via `/v1/responses` and persists `protocol: "openai-responses"` on the active provider profile.
+
+### 2.2 Reasoning & Extended Thinking Controls
+Configure **Settings → Reasoning & Extended Thinking**:
+- **Reasoning Mode:** `Auto (Recommended)` (uses native reasoning parameters whenever supported by the model/provider), `Always On` (forces extended thinking / `<think>` blocks), or `Off` (disables extended thinking prompts and native reasoning parameters for fastest responses).
+- **Reasoning Effort:** `Auto`, `Low`, `Medium`, or `High` (mapped to OpenAI `reasoning.effort` / `reasoning_effort`, Anthropic `thinking.budget_tokens`, and Gemini `thinkingConfig.thinkingBudget`).
 
 ---
 
@@ -63,11 +74,11 @@ Dev0 supports all major AI wire protocols across both live model discovery (`/ap
 
 Some third-party AI gateways sit behind bot-protection firewalls (such as **Aliyun WAF slider captchas** returning `HTTP 200` HTML with `aliyun_waf_aa` / `#aliyunCaptcha-sliding-slider`, **Cloudflare Turnstile / "Just a moment..."**, or **AWS WAF**).
 
-### 3.1 Automatic Interception
-Whenever `/api/models`, `/api/openai-proxy`, or a live Chat turn receives an HTML/WAF challenge instead of JSON:
-1. Dev0 **never** treats the HTML page as a valid model list or assistant reply.
-2. The proxy emits a structured `wafChallenge` descriptor (`providerHost`, `challengeUrl`, `vendor`, `summary`, `suggestedActions`, `alternateBaseUrls`).
-3. Dev0 presents the interactive **Security Verification Required** modal (`WafChallengeModal`) in Chat, Settings Model Discovery, and Advanced Diagnostics.
+### 3.1 Automatic Interception (Strict WAF vs. Plain HTML)
+Whenever `/api/models`, `/api/openai-proxy`, or a live Chat turn receives an HTML response instead of JSON:
+1. Dev0 **never** treats HTML as a valid model list or assistant reply.
+2. **Real Bot / Captcha Challenge (`isWafChallenge: true`):** The proxy emits a structured `wafChallenge` descriptor (`providerHost`, `challengeUrl`, `vendor`, `summary`, `suggestedActions`, `alternateBaseUrls`) and returns `WAF_CHALLENGE_BLOCKED`, opening the interactive **Security Verification Required** modal (`WafChallengeModal`).
+3. **Plain HTML Page (`isHtml: true, isWafChallenge: false`):** The proxy returns `HTML_NOT_JSON` **without** emitting `wafChallenge` or opening a Captcha modal, showing an endpoint-path hint instead.
 
 ### 3.2 Platform-Specific Verification
 - **Native iOS & Android (`react-native-webview`):**
@@ -83,7 +94,7 @@ Whenever `/api/models`, `/api/openai-proxy`, or a live Chat turn receives an HTM
 ### 3.3 Ephemeral Security Guarantees for WAF Clearance
 - **Memory-Only & Auto-Expiring:** WAF clearance values are stored strictly in a JavaScript `Map` in memory with a **30-minute TTL**, never written to `localStorage`, `AsyncStorage`, `IndexedDB`, or Firestore, and cleared automatically on sign-out or via **Clear**.
 - **Strict Single-Host Scoping:** A clearance cookie stored for `api.host-a.example` is **never** sent to `host-b.example` or parent/sibling domains.
-- **Redirect Stripping & Header Hygiene:** `safeServerFetch` strips `Cookie` headers unconditionally on every redirect hop, rejects CR/LF or control characters, and scrubs all WAF tokens and `Cookie:` headers from every diagnostic log and `.md`/`.json` export.
+- **Redirect Stripping & Header Hygiene:** `safeServerFetch` strips `Cookie` headers unconditionally on every redirect hop, rejects CR/LF or control characters, and scrubs all WAF tokens and `Cookie:` headers from every diagnostic log and `.txt`/`.json` export.
 
 ---
 
@@ -92,8 +103,9 @@ Whenever `/api/models`, `/api/openai-proxy`, or a live Chat turn receives an HTM
 Open **Settings → AI Provider → Advanced: Live Diagnostics, Auto-Probe & Custom Format**.
 
 - **URL Auto-Probe:** Paste any endpoint URL and tap **Auto-Probe** to test candidate model endpoints and view a complete attempt table (HTTP status, protocol, auth label, latency in ms, model count, and WAF/error details).
-- **Live Chat Test & Direct Browser Test:** Verify a real `"Reply with OK"` completion through Dev0's server proxy or directly from the browser. If a WAF challenge is returned, tap **Solve Captcha / Verify & Retry** directly inside the diagnostics panel.
-- **Downloadable Logs (`.md` & `.json`):** Export secret-redacted diagnostic reports containing provider details, live chat probe results, model discovery tables, and custom format metadata.
+- **Live Chat Test & Direct Browser Test:** Verify a real `"Reply with OK"` completion through Dev0's server proxy or directly from the browser. If a real WAF challenge is returned, tap **Solve Captcha / Verify & Retry**; if `/v1/chat/completions` is disabled, tap **Switch to OpenAI Responses (/v1/responses) & Retry**.
+- **Clear / Reset Controls:** Clear individual URL inputs, pasted scripts, or reset the entire Custom Format adapter in one click.
+- **Downloadable Logs (`.txt` & `.json` Only):** Export secret-redacted plain-text logs (`.txt`) or structured error reports (`.json`) containing provider details, live chat probe results, model discovery tables, and custom format metadata.
 
 ---
 

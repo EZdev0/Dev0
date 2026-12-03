@@ -9,6 +9,7 @@ import {
   ToolPermission,
   TOOL_REGISTRY,
   AIProviderType,
+  AIProtocolType,
   getProviderApiKey,
   isLearningTool,
   isLearningEnabled,
@@ -1417,14 +1418,51 @@ export const [AppProvider, useApp] = createContextHook(() => {
       openrouterKey: settings.openrouterKey || dynamicKeys.openrouter || '',
       nvidiaKey: settings.nvidiaKey || dynamicKeys.nvidia || '',
       customKey: settings.customKey || dynamicKeys.custom || '',
+      autoFallback: settings.autoFallback ? 'true' : 'false',
+      reasoningMode: settings.reasoningMode || 'auto',
+      reasoningEffort: settings.reasoningEffort || 'auto',
       customProtocol: settings.customProtocol || 'auto',
       customFormatJson:
-        settings.customFormat && settings.customFormat.enabled
+        settings.selectedProvider === 'custom' &&
+        settings.customFormat &&
+        settings.customFormat.enabled
           ? JSON.stringify(settings.customFormat)
           : '',
       dynamicProviderJson: activeDynamicProfile ? JSON.stringify(activeDynamicProfile) : '',
     };
   }, [settings]);
+
+  const persistProviderProtocolSwitch = useCallback(
+    (providerId: string, nextProtocol: AIProtocolType) => {
+      if (!providerId || !nextProtocol) return;
+      setSettings(prev => {
+        if (providerId === 'custom') {
+          if (prev.customProtocol === nextProtocol) return prev;
+          const updated = { ...prev, customProtocol: nextProtocol };
+          AsyncStorage.setItem('ide_settings', JSON.stringify(updated)).catch(console.log);
+          return updated;
+        }
+        const profiles = prev.customProviders || [];
+        const matchIdx = profiles.findIndex(p => p.id === providerId);
+        if (matchIdx === -1) return prev;
+        const current = profiles[matchIdx];
+        if (current.protocol === nextProtocol) return prev;
+        const updatedProfiles = profiles.map((p, idx) =>
+          idx === matchIdx
+            ? {
+                ...p,
+                protocol: nextProtocol,
+                ...(nextProtocol === 'openai-responses' ? { storeResponses: false } : {}),
+              }
+            : p,
+        );
+        const updated = { ...prev, customProviders: updatedProfiles };
+        AsyncStorage.setItem('ide_settings', JSON.stringify(updated)).catch(console.log);
+        return updated;
+      });
+    },
+    [],
+  );
 
   const clearAllTodos = useCallback(() => {
     setTodos([]);
@@ -1512,7 +1550,7 @@ export const [AppProvider, useApp] = createContextHook(() => {
     settings, updateSettings, isLoaded, learningEnabled: learningActive,
     todos, addTodo, updateTodoItem, deleteTodo, clearAllTodos,
     memos, addMemo, updateMemo, deleteMemo, clearAllMemos,
-    getApiKey, getFallbackSettings, resolveEffectiveProviderAndKey,
+    getApiKey, getFallbackSettings, resolveEffectiveProviderAndKey, persistProviderProtocolSwitch,
     getToolPermission, setToolPermission,
     agentMd, setAgentMd, soulMd, setSoulMd,
     identityMd, setIdentityMd, userMd, setUserMd, memoryMd, setMemoryMd,

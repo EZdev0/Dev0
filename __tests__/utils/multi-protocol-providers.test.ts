@@ -11,22 +11,30 @@ import {
   detectEndpointProtocol,
   resolveProviderChatUrl,
   resolveProviderModelsUrl,
+  resolveRelativeProviderUrl,
   ResolvedProtocolType,
   safeServerFetch,
 } from '../../utils/url-safety';
 import {
   buildDiagnosticJsonReport,
   buildDiagnosticMarkdownReport,
+  buildDiagnosticTextReport,
   detectHtmlOrWafChallenge,
   extractModelsFromAnyResponse,
   extractTextFromCustomResponse,
   getValueByDotPath,
   isAllowedCustomHeaderName,
   parseScriptOrConfigToCustomFormat,
+  parseSseStreamResponse,
   redactSecretsForDiagnostics,
   renderCustomRequestBody,
   sanitizeExtraHeaders,
 } from '../../utils/custom-adapter';
+import {
+  buildSystemPrompt,
+  isChatCompletionsDisabledError,
+  supportsNativeReasoning,
+} from '../../utils/ai-service';
 import {
   deleteProviderProfileFromSettings,
   exportProviderProfileJson,
@@ -1095,7 +1103,233 @@ describe('Multi-Protocol AI Architecture & All 21 Providers', () => {
 
       const chatSrc = fs.readFileSync(path.join(ROOT, 'app/(tabs)/chat/index.tsx'), 'utf8');
       expect(chatSrc).toContain('WafChallengeModal');
+
+      // Diagnostics panel must ONLY export .txt / .json (never .md buttons)
+      const diagSrc = fs.readFileSync(
+        path.join(ROOT, 'components/AdvancedProviderDiagnostics.tsx'),
+        'utf8',
+      );
+      expect(diagSrc).toContain('Download Log (.txt)');
+      expect(diagSrc).toContain('Download Error (.json)');
+      expect(diagSrc).not.toContain('Download Log (.md)');
+      expect(diagSrc).not.toContain('Copy Report (.md)');
+    });
+  });
+
+  describe('BUG-05 Fixes: Relative URLs, opencode/Codex Import, Responses SSE, Strict WAF, Reasoning & .txt Export', () => {
+    it('resolves relative modelsUrl cleanly against baseUrl and preserves full pasted URLs verbatim', () => {
+      expect(
+        resolveRelativeProviderUrl('https://gateway.example.com/v1', '/v1/models'),
+      ).toBe('https://gateway.example.com/v1/models');
+      expect(
+        resolveRelativeProviderUrl('https://gateway.example.com/api/v1/responses', '/v1/models'),
+      ).toBe('https://gateway.example.com/v1/models');
+      expect(
+        resolveRelativeProviderUrl('https://gateway.example.com/v1', 'models'),
+      ).toBe('https://gateway.example.com/v1/models');
+      expect(
+        resolveRelativeProviderUrl(
+          'https://gateway.example.com/v1',
+          'https://catalog.other.example/custom/v2/models?format=openai',
+        ),
+      ).toBe('https://catalog.other.example/custom/v2/models?format=openai');
+      expect(resolveRelativeProviderUrl('https://gateway.example.com/v1', '')).toBe('');
+    });
+
+    it('imports opencode.json and Codex CLI TOML natively as permanent openai-responses profiles with storeResponses=false', () => {
+      const openCodeJson = JSON.stringify({
+        $schema: 'https://opencode.ai/config.json',
+        provider: {
+          my_codex_relay: {
+            npm: '@ai-sdk/openai',
+            name: 'My Codex Relay',
+            options: {
+              baseURL: 'https://codex-relay.example.org/v1',
+              apiKey: 'sk-relay-demo-1234',
+              store: false,
+            },
+            models: {
+              'gpt-5.3-codex': {
+                name: 'GPT-5.3 Codex',
+                variants: {
+                  low: { reasoningEffort: 'low' },
+                  high: { reasoningEffort: 'high' },
+                },
+              },
+            },
+          },
+        },
+      });
+      const ocRes = importProvidersFromAnySource(openCodeJson);
+      expect(ocRes.ok).toBe(true);
+      expect(ocRes.sourceKind).toBe('opencode-config');
+      expect(ocRes.profiles).toHaveLength(1);
+      expect(ocRes.profiles[0].protocol).toBe('openai-responses');
+      expect(ocRes.profiles[0].baseUrl).toBe('https://codex-relay.example.org/v1');
+      expect(ocRes.profiles[0].storeResponses).toBe(false);
+      expect(ocRes.profiles[0].models[0].id).toBe('gpt-5.3-codex');
+      expect(ocRes.profiles[0].reasoningVariants).toContain('low');
+      expect(ocRes.profiles[0].reasoningVariants).toContain('high');
+
+      const codexToml = `
+model_provider = "team_codex"
+model = "gpt-5.2-codex"
+model_reasoning_effort = "high"
+
+[model_providers.team_codex]
+name = "Team Codex Gateway"
+base_url = "https://team-codex.example.net/v1"
+wire_api = "responses"
+requires_openai_auth = true
+`;
+      const tomlRes = importProvidersFromAnySource(codexToml);
+      expect(tomlRes.ok).toBe(true);
+      expect(tomlRes.sourceKind).toBe('codex-toml');
+      expect(tomlRes.profiles).toHaveLength(1);
+      expect(tomlRes.profiles[0].name).toBe('Team Codex Gateway');
+      expect(tomlRes.profiles[0].protocol).toBe('openai-responses');
+      expect(tomlRes.profiles[0].baseUrl).toBe('https://team-codex.example.net/v1');
+      expect(tomlRes.profiles[0].storeResponses).toBe(false);
+      expect(tomlRes.profiles[0].models[0].id).toBe('gpt-5.2-codex');
+    });
+
+    it('parses OpenAI Responses SSE streams (text, reasoning summary, function calls) and Chat Completions SSE', () => {
+      const responsesSse = [
+        'event: response.reasoning_summary_text.delta',
+        'data: {"type":"response.reasoning_summary_text.delta","delta":"Checking math..."}',
+        '',
+        'event: response.output_text.delta',
+        'data: {"type":"response.output_text.delta","delta":"Hello "}',
+        '',
+        'event: response.output_text.delta',
+        'data: {"type":"response.output_text.delta","delta":"world!"}',
+        '',
+        'event: response.completed',
+        'data: {"type":"response.completed","response":{"id":"resp_1","output":[{"type":"function_call","call_id":"call_1","name":"read_file","arguments":"{\\"path\\":\\"README.md\\"}"}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}',
+        '',
+      ].join('\n');
+
+      const parsed = parseSseStreamResponse(responsesSse);
+      expect(parsed.isSse).toBe(true);
+      expect(parsed.content).toBe('Hello world!');
+      expect(parsed.reasoning).toBe('Checking math...');
+      expect(parsed.toolCalls).toHaveLength(1);
+      expect(parsed.toolCalls[0].name).toBe('read_file');
+      expect(parsed.usage?.total_tokens).toBe(15);
+      expect(extractTextFromCustomResponse(responsesSse)).toBe('Hello world!');
+
+      const chatSse = [
+        'data: {"choices":[{"delta":{"content":"Hi "}}]}',
+        'data: {"choices":[{"delta":{"content":"there"}}]}',
+        'data: [DONE]',
+      ].join('\n');
+      const parsedChat = parseSseStreamResponse(chatSse);
+      expect(parsedChat.isSse).toBe(true);
+      expect(parsedChat.content).toBe('Hi there');
+    });
+
+    it('detects chat_completions_disabled errors (English & Chinese) for automatic Responses failover', () => {
+      expect(
+        isChatCompletionsDisabledError(
+          400,
+          '{"error":{"code":"chatcompletionsdisabled","message":"本站已停用 /v1/chat/completions 接口，请改用 /v1/responses"}}',
+        ),
+      ).toBe(true);
+      expect(
+        isChatCompletionsDisabledError(
+          400,
+          'Please use /v1/responses instead of /v1/chat/completions (disabled)',
+        ),
+      ).toBe(true);
+      expect(isChatCompletionsDisabledError(401, 'HTTP 401: Invalid API key')).toBe(false);
+    });
+
+    it('emits HTML_NOT_JSON (without wafChallenge) for plain HTML pages in /api/models and /api/openai-proxy', async () => {
+      const origFetch = global.fetch;
+      const plainHtml = '<!doctype html><html><head><title>Welcome</title></head><body><h1>Dashboard</h1></body></html>';
+      global.fetch = (async () =>
+        new Response(plainHtml, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        })) as typeof fetch;
+
+      try {
+        const modelsRes = await modelsPOST(
+          new Request('http://localhost:3000/api/models', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              endpoint: '/v1/models',
+              baseUrl: 'https://plain-html-site.example.org/v1',
+              protocol: 'openai-chat',
+              autoProbe: false,
+            }),
+          }),
+        );
+        const modelsJson = await modelsRes.json();
+        expect(modelsJson.wafChallenge).toBeUndefined();
+        expect(modelsJson.diagnostics?.wafChallenge).toBeUndefined();
+
+        const proxyRes = await openaiProxyPOST(
+          new Request('http://localhost:3000/api/openai-proxy', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              endpoint: 'https://plain-html-site.example.org/v1/chat/completions',
+              protocol: 'openai-chat',
+              body: { model: 'gpt-4o', messages: [{ role: 'user', content: 'hi' }] },
+            }),
+          }),
+        );
+        const proxyJson = await proxyRes.json();
+        expect(proxyRes.status).toBe(502);
+        expect(proxyJson.error?.code).toBe('HTML_NOT_JSON');
+        expect(proxyJson.error?.wafChallenge).toBeUndefined();
+      } finally {
+        global.fetch = origFetch;
+      }
+    });
+
+    it('respects reasoningMode (off / auto / on), native reasoning detection, and redacted .txt diagnostic reports', () => {
+      expect(supportsNativeReasoning('openai', 'gpt-5.3-codex')).toBe(true);
+      expect(supportsNativeReasoning('openai', 'o3-mini')).toBe(true);
+      expect(supportsNativeReasoning('deepseek', 'deepseek-reasoner')).toBe(true);
+      expect(supportsNativeReasoning('anthropic', 'claude-sonnet-4-20250514')).toBe(true);
+      expect(supportsNativeReasoning('gemini', 'gemini-2.5-pro')).toBe(true);
+      expect(supportsNativeReasoning('groq', 'llama-3.1-8b-instant')).toBe(false);
+
+      const promptOff = buildSystemPrompt({ persona: 'senior', reasoningMode: 'off' });
+      const promptOn = buildSystemPrompt({ persona: 'senior', reasoningMode: 'on' });
+      const promptAuto = buildSystemPrompt({ persona: 'senior', reasoningMode: 'auto' });
+      expect(promptOff).not.toContain('MANDATORY EXTENDED THINKING');
+      expect(promptOn).toContain('<think>');
+      expect(promptAuto).toContain('<think>');
+
+      const txt = buildDiagnosticTextReport({
+        providerId: 'custom',
+        providerName: 'Test Gateway',
+        modelId: 'gpt-5.3-codex',
+        protocol: 'openai-responses',
+        endpointUrl: 'https://gateway.example.org/v1/responses',
+        hasApiKey: true,
+        apiKeyForRedaction: 'sk-top-secret-txt-987654321',
+        chatTestResult: {
+          ok: false,
+          status: 400,
+          latencyMs: 120,
+          resolvedUrl: 'https://gateway.example.org/v1/responses',
+          protocol: 'openai-responses',
+          authHeaderUsed: 'Authorization: Bearer',
+          extractedReply: '',
+          rawPreview: 'Error echoing sk-top-secret-txt-987654321',
+          hint: 'Check payload',
+        },
+      });
+      expect(txt).toContain('DEV0 AI PROVIDER DIAGNOSTIC LOG');
+      expect(txt).toContain('gpt-5.3-codex');
+      expect(txt).not.toContain('sk-top-secret-txt-987654321');
     });
   });
 });
+
 

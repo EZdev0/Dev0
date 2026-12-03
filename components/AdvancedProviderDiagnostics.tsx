@@ -24,8 +24,10 @@ import {
   RefreshCw,
   ShieldAlert,
   Terminal,
+  Trash2,
   Upload,
   Wrench,
+  X,
 } from 'lucide-react-native';
 import * as Clipboard from 'expo-clipboard';
 import { IDE } from '@/constants/colors';
@@ -39,7 +41,7 @@ import {
 } from '@/types';
 import {
   buildDiagnosticJsonReport,
-  buildDiagnosticMarkdownReport,
+  buildDiagnosticTextReport,
   CUSTOM_FORMAT_PRESETS,
   detectHtmlOrWafChallenge,
   extractTextFromCustomResponse,
@@ -48,7 +50,12 @@ import {
   renderCustomRequestBody,
   sanitizeExtraHeaders,
 } from '@/utils/custom-adapter';
-import { getEffectiveProviders } from '@/utils/provider-registry';
+import {
+  getEffectiveProviders,
+  importProvidersFromAnySource,
+  upsertProviderProfileInSettings,
+} from '@/utils/provider-registry';
+import { isChatCompletionsDisabledError } from '@/utils/ai-service';
 import {
   detectEndpointProtocol,
   isLocalEndpointUrl,
@@ -94,6 +101,8 @@ interface ChatTestDiagnosticResult {
   transport?: string;
   wafVendor?: string;
   wafChallenge?: WafChallengeDescriptor;
+  isPlainHtml?: boolean;
+  suggestResponsesSwitch?: boolean;
   extractedReply: string;
   rawPreview: string;
   hint: string;
@@ -143,6 +152,7 @@ function buildTestPayloadForProtocol(
         model,
         input: 'Reply with OK',
         max_output_tokens: 32,
+        store: false,
       };
     case 'cohere':
       return {
@@ -185,6 +195,9 @@ function buildChatFailureHint(status: number, rawPreview: string): string {
   }
   if (status === 404) {
     return 'HTTP 404: Endpoint path or Model ID not found. Check the resolved URL path or switch Protocol / Custom Format Chat URL.';
+  }
+  if (isChatCompletionsDisabledError(status, rawPreview)) {
+    return 'HTTP 400: This gateway disabled /v1/chat/completions and requires /v1/responses (Responses API). Tap "Switch to Responses API" below.';
   }
   if (status === 400 && (lower.includes('max_tokens') || lower.includes('temperature'))) {
     return 'HTTP 400: Parameter rejected by model (e.g. reasoning models require max_completion_tokens). Adjust Request Body Template in Custom Format.';
@@ -230,11 +243,11 @@ export default function AdvancedProviderDiagnostics({
   const [scriptInput, setScriptInput] = useState('');
   const [importFeedback, setImportFeedback] = useState<{ ok: boolean; message: string } | null>(null);
 
-  // Custom Format editor state
+  // Custom Format editor state (never pre-fill api.openai.com as a silent fallback URL)
   const initialFormat: CustomProviderFormat = settings.customFormat ?? {
     ...CUSTOM_FORMAT_PRESETS['openai-chat'],
     enabled: false,
-    chatUrl: settings.customEndpoint || CUSTOM_FORMAT_PRESETS['openai-chat'].chatUrl,
+    chatUrl: settings.customEndpoint || '',
     modelsUrl: '',
   };
   const [draftFormat, setDraftFormat] = useState<CustomProviderFormat>(initialFormat);
@@ -253,8 +266,16 @@ export default function AdvancedProviderDiagnostics({
     if (settings.customFormat) {
       setDraftFormat(settings.customFormat);
       setExtraHeadersText(JSON.stringify(settings.customFormat.extraHeaders || {}, null, 2));
+    } else {
+      setDraftFormat({
+        ...CUSTOM_FORMAT_PRESETS['openai-chat'],
+        enabled: false,
+        chatUrl: settings.customEndpoint || '',
+        modelsUrl: '',
+      });
+      setExtraHeadersText('{}');
     }
-  }, [settings.customFormat]);
+  }, [settings.customFormat, settings.customEndpoint]);
 
   const handleQuickUrlProbe = useCallback(async () => {
     const targetUrl = probeUrlInput.trim();
@@ -427,8 +448,14 @@ export default function AdvancedProviderDiagnostics({
                     parsedJson ?? rawText,
                     useCustomFmt ? effectiveFormat?.responseTextPath : undefined,
                   );
+            const isRealWaf = Boolean(wafCheck.isWafChallenge);
+            const isPlainHtml = Boolean(wafCheck.isHtml && !isRealWaf);
             const safePreview = redactSecretsForDiagnostics(rawText.slice(0, 1000), apiKey);
             const ok = res.ok && !wafCheck.isHtml && !wafCheck.isWafChallenge && Boolean(extractedReply);
+            const suggestResponsesSwitch = isChatCompletionsDisabledError(
+              res.status,
+              safePreview,
+            );
             setChatTestResult({
               ok,
               status: res.status,
@@ -437,16 +464,20 @@ export default function AdvancedProviderDiagnostics({
               protocol: protocolToSend,
               authHeaderUsed,
               transport: isLocal ? 'Direct Localhost Fetch' : 'Direct Browser Fetch (Your IP)',
-              wafVendor: wafCheck.vendor,
+              wafVendor: isRealWaf ? wafCheck.vendor : undefined,
+              isPlainHtml,
+              suggestResponsesSwitch,
               extractedReply: extractedReply.slice(0, 260),
               rawPreview: safePreview,
-              hint: wafCheck.isWafChallenge || wafCheck.isHtml
-                ? wafCheck.message || `Blocked by ${wafCheck.vendor || 'HTML/WAF page'}.`
-                : res.ok
-                  ? extractedReply
-                    ? 'Direct browser connection works! Chat & reply extraction succeeded.'
-                    : 'HTTP 200 OK, but no reply text matched. Adjust Response Text JSON Path in Custom Format.'
-                  : buildChatFailureHint(res.status, safePreview),
+              hint: isRealWaf
+                ? wafCheck.message || `Blocked by ${wafCheck.vendor || 'WAF / Captcha'}.`
+                : isPlainHtml
+                  ? 'Endpoint returned a standard HTML web page instead of JSON (no Captcha detected). Verify the exact API path (e.g. /v1/chat/completions or /v1/responses).'
+                  : res.ok
+                    ? extractedReply
+                      ? 'Direct browser connection works! Chat & reply extraction succeeded.'
+                      : 'HTTP 200 OK, but no reply text matched. Adjust Response Text JSON Path in Custom Format.'
+                    : buildChatFailureHint(res.status, safePreview),
             });
           } catch (directErr: any) {
             const msg = redactSecretsForDiagnostics(
@@ -522,27 +553,35 @@ export default function AdvancedProviderDiagnostics({
 
         const wafCheck =
           diag.wafChallenge ?? detectHtmlOrWafChallenge(diag.rawPreview || '', diag.contentType);
-        const isHtmlOrWaf = Boolean(wafCheck?.isHtml || wafCheck?.isWafChallenge);
+        const isRealWaf = Boolean(wafCheck?.isWafChallenge);
+        const isPlainHtml = Boolean(wafCheck?.isHtml && !isRealWaf);
+        const isHtmlOrWaf = isRealWaf || isPlainHtml;
         const extractedReply = isHtmlOrWaf
           ? ''
-          : extractTextFromCustomResponse(
+          : (typeof diag.extractedReply === 'string' && diag.extractedReply.trim()) ||
+            extractTextFromCustomResponse(
               diag.parsedJson ?? diag.rawPreview,
               useCustomFmt ? effectiveFormat?.responseTextPath : undefined,
             );
 
-        const wafDescriptor = isHtmlOrWaf
+        const wafDescriptor = isRealWaf
           ? buildWafChallengeDescriptor({
               targetUrl: diag.resolvedUrl || targetEndpoint,
-              vendor: wafCheck?.vendor || 'HTML / WAF Challenge',
+              vendor: wafCheck?.vendor || 'Web Application Firewall',
               message: wafCheck?.message,
               isHtml: wafCheck?.isHtml,
-              isWafChallenge: wafCheck?.isWafChallenge,
+              isWafChallenge: true,
               alternateBaseUrls:
                 wafCheck?.suggestedAlternateUrls?.length > 0
                   ? wafCheck.suggestedAlternateUrls
                   : activeProviderConfig.alternateBaseUrls,
             })
           : undefined;
+
+        const suggestResponsesSwitch = isChatCompletionsDisabledError(
+          diag.status,
+          diag.rawPreview || '',
+        );
 
         setChatTestResult({
           ok: Boolean(diag.ok && !isHtmlOrWaf && extractedReply),
@@ -552,18 +591,22 @@ export default function AdvancedProviderDiagnostics({
           protocol: diag.protocol || protocolToSend,
           authHeaderUsed: diag.authHeaderUsed || 'none',
           transport: 'CORS-Safe Server Proxy',
-          wafVendor: isHtmlOrWaf ? wafCheck?.vendor || 'HTML / WAF Challenge' : undefined,
+          wafVendor: isRealWaf ? wafCheck?.vendor || 'Web Application Firewall' : undefined,
           wafChallenge: wafDescriptor,
+          isPlainHtml,
+          suggestResponsesSwitch,
           extractedReply: extractedReply.slice(0, 260),
           rawPreview: diag.rawPreview || '',
-          hint: isHtmlOrWaf
+          hint: isRealWaf
             ? wafCheck?.message ||
-              `Blocked by ${wafCheck?.vendor || 'WAF/HTML page'} (returned HTML instead of JSON).`
-            : diag.ok
-              ? extractedReply
-                ? 'Connection verified! Provider answered cleanly through CORS-safe proxy.'
-                : 'HTTP 200 OK, but reply text path did not match. Set Response Text JSON Path in Custom Format.'
-              : buildChatFailureHint(diag.status, diag.rawPreview || ''),
+              `Blocked by ${wafCheck?.vendor || 'WAF / Captcha'} (returned verification challenge).`
+            : isPlainHtml
+              ? 'Endpoint returned an HTML web page instead of JSON (no Captcha detected). Check that the URL includes the API path (e.g. /v1/chat/completions or /v1/responses).'
+              : diag.ok
+                ? extractedReply
+                  ? 'Connection verified! Provider answered cleanly through CORS-safe proxy.'
+                  : 'HTTP 200 OK, but reply text path did not match. Set Response Text JSON Path in Custom Format.'
+                : buildChatFailureHint(diag.status, diag.rawPreview || ''),
         });
       } catch (err: any) {
         const msg = redactSecretsForDiagnostics(err?.message || 'Test request failed', apiKey);
@@ -617,8 +660,29 @@ export default function AdvancedProviderDiagnostics({
     [onNotify],
   );
 
+  const handleSwitchToResponsesAndRetry = useCallback(async () => {
+    if (settings.selectedProvider === 'custom') {
+      updateSettings({ customProtocol: 'openai-responses' });
+    } else {
+      const profiles = settings.customProviders || [];
+      const match = profiles.find(p => p.id === settings.selectedProvider);
+      if (match) {
+        const { settingsPatch } = upsertProviderProfileInSettings(settings, {
+          ...match,
+          protocol: 'openai-responses',
+          storeResponses: false,
+        });
+        updateSettings(settingsPatch);
+      }
+    }
+    onNotify('Switched provider protocol to OpenAI Responses (/v1/responses).');
+    setTimeout(() => {
+      handleRunLiveChatTest(null);
+    }, 150);
+  }, [settings, updateSettings, onNotify, handleRunLiveChatTest]);
+
   const handleExportDiagnostics = useCallback(
-    async (format: 'md' | 'json' | 'copy-md') => {
+    async (format: 'txt' | 'json' | 'copy-txt') => {
       const apiKey = getProviderApiKey(settings, settings.selectedProvider);
       const reportInput = {
         providerId: settings.selectedProvider,
@@ -636,26 +700,26 @@ export default function AdvancedProviderDiagnostics({
         apiKeyForRedaction: apiKey,
       };
       const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-      if (format === 'copy-md') {
-        const md = buildDiagnosticMarkdownReport(reportInput);
-        await Clipboard.setStringAsync(md);
-        onNotify('Diagnostic Markdown report copied to clipboard.');
+      if (format === 'copy-txt') {
+        const txt = buildDiagnosticTextReport(reportInput);
+        await Clipboard.setStringAsync(txt);
+        onNotify('Diagnostic log (.txt) copied to clipboard.');
         return;
       }
       if (format === 'json') {
         const jsonStr = buildDiagnosticJsonReport(reportInput);
         await triggerDownloadFile(
           jsonStr,
-          `dev0-provider-diagnostics-${stamp}.json`,
+          `dev0-provider-error-${stamp}.json`,
           'application/json;charset=utf-8',
         );
         return;
       }
-      const mdStr = buildDiagnosticMarkdownReport(reportInput);
+      const txtStr = buildDiagnosticTextReport(reportInput);
       await triggerDownloadFile(
-        mdStr,
-        `dev0-provider-diagnostics-${stamp}.md`,
-        'text/markdown;charset=utf-8',
+        txtStr,
+        `dev0-provider-diagnostics-${stamp}.txt`,
+        'text/plain;charset=utf-8',
       );
     },
     [
@@ -672,7 +736,50 @@ export default function AdvancedProviderDiagnostics({
 
   const handleImportScript = useCallback(
     async (rawTextOverride?: string) => {
-      const source = rawTextOverride ?? scriptInput;
+      const source = (rawTextOverride ?? scriptInput).trim();
+      if (!source) {
+        setImportFeedback({ ok: false, message: 'Paste an opencode.json, Codex TOML, cURL, JS, Python, or JSON config first.' });
+        return;
+      }
+
+      // First try native multi-provider registry import (opencode.json, Codex CLI TOML, LiteLLM, models.dev)
+      const registryImport = importProvidersFromAnySource(source);
+      if (
+        registryImport.ok &&
+        registryImport.profiles.length > 0 &&
+        (registryImport.sourceKind === 'opencode-config' ||
+          registryImport.sourceKind === 'codex-toml' ||
+          registryImport.sourceKind === 'dev0-profile' ||
+          registryImport.sourceKind === 'dev0-profile-list' ||
+          registryImport.sourceKind.startsWith('models-dev') ||
+          registryImport.sourceKind === 'litellm-config')
+      ) {
+        let nextSettings = settings;
+        let lastPatch: Partial<AppSettings> = {};
+        for (const prof of registryImport.profiles) {
+          const { settingsPatch } = upsertProviderProfileInSettings(nextSettings, prof);
+          nextSettings = { ...nextSettings, ...settingsPatch };
+          lastPatch = { ...lastPatch, ...settingsPatch };
+        }
+        const first = registryImport.profiles[0];
+        const finalPatch: Partial<AppSettings> = {
+          ...lastPatch,
+          selectedProvider: first.id,
+          ...(first.models?.[0]?.id ? { selectedModel: first.models[0].id } : {}),
+        };
+        updateSettings(finalPatch);
+        setProbeUrlInput(first.baseUrl || '');
+        setImportFeedback({
+          ok: true,
+          message: `Saved ${registryImport.profiles.length} provider(s) from ${registryImport.sourceKind} (${first.protocol})${
+            first.models?.[0]?.id ? ` • Model: ${first.models[0].id}` : ''
+          }. Probing models...`,
+        });
+        onNotify(`Provider "${first.name}" saved permanently!`);
+        await onProbeModels(first.id, first.modelsUrl || first.baseUrl, first.protocol, null);
+        return;
+      }
+
       const result = parseScriptOrConfigToCustomFormat(source);
       if (!result.ok) {
         setImportFeedback({ ok: false, message: result.error || 'Could not parse script.' });
@@ -715,6 +822,27 @@ export default function AdvancedProviderDiagnostics({
     },
     [scriptInput, settings, updateSettings, onProbeModels, onNotify],
   );
+
+  const handleResetCustomFormat = useCallback(() => {
+    const cleanBlank: CustomProviderFormat = {
+      ...CUSTOM_FORMAT_PRESETS['openai-chat'],
+      enabled: false,
+      name: 'Custom Format',
+      chatUrl: '',
+      modelsUrl: '',
+      extraHeaders: {},
+    };
+    setDraftFormat(cleanBlank);
+    setExtraHeadersText('{}');
+    setScriptInput('');
+    setImportFeedback(null);
+    setFormatError(null);
+    updateSettings({
+      customFormat: null,
+      ...(settings.customProtocol === 'custom-format' ? { customProtocol: 'auto' } : {}),
+    });
+    onNotify('Custom format cleared and reset.');
+  }, [settings.customProtocol, updateSettings, onNotify]);
 
   const handleWebFileUpload = useCallback(
     (event: any) => {
@@ -896,6 +1024,15 @@ export default function AdvancedProviderDiagnostics({
                   autoCapitalize="none"
                   autoCorrect={false}
                 />
+                {probeUrlInput.length > 0 && (
+                  <TouchableOpacity
+                    style={styles.clearIconBtn}
+                    onPress={() => setProbeUrlInput('')}
+                    accessibilityLabel="Clear probe URL"
+                  >
+                    <X size={13} color={IDE.muted} />
+                  </TouchableOpacity>
+                )}
                 <TouchableOpacity
                   style={styles.primaryBtn}
                   onPress={handleQuickUrlProbe}
@@ -947,28 +1084,28 @@ export default function AdvancedProviderDiagnostics({
                 </TouchableOpacity>
               </View>
 
-              {/* Download Diagnostic Log Bar */}
+              {/* Download Diagnostic Log Bar (.txt / .json only) */}
               <View style={[styles.rowGap, { marginTop: 6, flexWrap: 'wrap' }]}>
                 <TouchableOpacity
                   style={styles.smallOutlineBtn}
-                  onPress={() => handleExportDiagnostics('md')}
+                  onPress={() => handleExportDiagnostics('txt')}
                 >
                   <Download size={11} color={IDE.primary} />
-                  <Text style={styles.smallOutlineBtnText}>Download Log (.md)</Text>
+                  <Text style={styles.smallOutlineBtnText}>Download Log (.txt)</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.smallOutlineBtn}
                   onPress={() => handleExportDiagnostics('json')}
                 >
                   <Download size={11} color={IDE.primary} />
-                  <Text style={styles.smallOutlineBtnText}>Download Log (.json)</Text>
+                  <Text style={styles.smallOutlineBtnText}>Download Error (.json)</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.smallOutlineBtn}
-                  onPress={() => handleExportDiagnostics('copy-md')}
+                  onPress={() => handleExportDiagnostics('copy-txt')}
                 >
                   <Copy size={11} color={IDE.primary} />
-                  <Text style={styles.smallOutlineBtnText}>Copy Report (.md)</Text>
+                  <Text style={styles.smallOutlineBtnText}>Copy Log (.txt)</Text>
                 </TouchableOpacity>
               </View>
 
@@ -993,8 +1130,10 @@ export default function AdvancedProviderDiagnostics({
                       ]}
                     >
                       {chatTestResult.wafVendor
-                        ? `WAF / HTML BLOCKED: ${chatTestResult.wafVendor} (HTTP ${chatTestResult.status})`
-                        : `Live Chat Test: ${chatTestResult.ok ? 'PASS' : 'FAILED'} • HTTP ${chatTestResult.status || 'ERR'} • ${chatTestResult.latencyMs}ms (${chatTestResult.protocol})`}
+                        ? `WAF / CAPTCHA BLOCKED: ${chatTestResult.wafVendor} (HTTP ${chatTestResult.status})`
+                        : chatTestResult.isPlainHtml
+                          ? `HTML Page Returned (HTTP ${chatTestResult.status}) — Check API Path`
+                          : `Live Chat Test: ${chatTestResult.ok ? 'PASS' : 'FAILED'} • HTTP ${chatTestResult.status || 'ERR'} • ${chatTestResult.latencyMs}ms (${chatTestResult.protocol})`}
                     </Text>
                   </View>
                   <Text style={styles.monoLine} selectable>
@@ -1013,19 +1152,23 @@ export default function AdvancedProviderDiagnostics({
                     </View>
                   )}
                   <Text style={styles.hintText}>{chatTestResult.hint}</Text>
-                  {Boolean(chatTestResult.wafVendor) && (
+                  {Boolean(chatTestResult.suggestResponsesSwitch) && (
+                    <TouchableOpacity
+                      style={styles.wafSolveBtn}
+                      onPress={handleSwitchToResponsesAndRetry}
+                    >
+                      <RefreshCw size={14} color="#fff" />
+                      <Text style={styles.wafSolveBtnText}>
+                        Switch to OpenAI Responses (/v1/responses) &amp; Retry
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                  {Boolean(chatTestResult.wafChallenge?.isWafChallenge) && (
                     <TouchableOpacity
                       style={styles.wafSolveBtn}
                       onPress={() =>
                         setActiveWafModal({
-                          challenge:
-                            chatTestResult.wafChallenge ||
-                            buildWafChallengeDescriptor({
-                              targetUrl: chatTestResult.resolvedUrl,
-                              vendor: chatTestResult.wafVendor,
-                              message: chatTestResult.hint,
-                              alternateBaseUrls: activeProviderConfig.alternateBaseUrls,
-                            }),
+                          challenge: chatTestResult.wafChallenge!,
                           retryMode: 'chat',
                         })
                       }
@@ -1074,26 +1217,12 @@ export default function AdvancedProviderDiagnostics({
                     >
                       {lastDiscoveryDiagnostics.hint}
                     </Text>
-                    {Boolean(
-                      lastDiscoveryDiagnostics.wafChallenge ||
-                        lastDiscoveryDiagnostics.attempts.some(a => a.wafVendor),
-                    ) && (
+                    {Boolean(lastDiscoveryDiagnostics.wafChallenge?.isWafChallenge) && (
                       <TouchableOpacity
                         style={[styles.wafSolveBtn, { marginTop: 8 }]}
                         onPress={() => {
-                          const wafAtt = lastDiscoveryDiagnostics.attempts.find(a => a.wafVendor);
                           setActiveWafModal({
-                            challenge:
-                              lastDiscoveryDiagnostics.wafChallenge ||
-                              buildWafChallengeDescriptor({
-                                targetUrl:
-                                  wafAtt?.url ||
-                                  lastDiscoveryDiagnostics.detectedModelsUrl ||
-                                  probeUrlInput,
-                                vendor: wafAtt?.wafVendor || 'Web Application Firewall',
-                                message: lastDiscoveryDiagnostics.hint,
-                                alternateBaseUrls: activeProviderConfig.alternateBaseUrls,
-                              }),
+                            challenge: lastDiscoveryDiagnostics.wafChallenge!,
                             retryMode: 'models',
                           });
                         }}
@@ -1163,32 +1292,46 @@ export default function AdvancedProviderDiagnostics({
             </View>
           ) : (
             <View style={styles.tabContent}>
-              {/* 1. Script / cURL / JS / Python / JSON Importer */}
+              {/* 1. Script / opencode.json / Codex TOML / cURL / JSON Importer */}
               <View style={styles.sectionHeaderRow}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
                   <Terminal size={13} color={IDE.primary} />
                   <Text style={styles.labelNoMargin}>
-                    Import Script / cURL / JS fetch / Python / JSON Format
+                    Import opencode.json / Codex TOML / cURL / JS / Python
                   </Text>
                 </View>
-                {Platform.OS === 'web' && (
-                  <>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept=".json,.sh,.txt,.js,.ts,.py,.curl"
-                      style={{ display: 'none' }}
-                      onChange={handleWebFileUpload}
-                    />
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  {scriptInput.length > 0 && (
                     <TouchableOpacity
                       style={styles.smallOutlineBtn}
-                      onPress={() => fileInputRef.current?.click()}
+                      onPress={() => {
+                        setScriptInput('');
+                        setImportFeedback(null);
+                      }}
                     >
-                      <Upload size={11} color={IDE.primary} />
-                      <Text style={styles.smallOutlineBtnText}>Load File</Text>
+                      <X size={11} color={IDE.muted} />
+                      <Text style={[styles.smallOutlineBtnText, { color: IDE.muted }]}>Clear</Text>
                     </TouchableOpacity>
-                  </>
-                )}
+                  )}
+                  {Platform.OS === 'web' && (
+                    <>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept=".json,.toml,.sh,.txt,.js,.ts,.py,.curl"
+                        style={{ display: 'none' }}
+                        onChange={handleWebFileUpload}
+                      />
+                      <TouchableOpacity
+                        style={styles.smallOutlineBtn}
+                        onPress={() => fileInputRef.current?.click()}
+                      >
+                        <Upload size={11} color={IDE.primary} />
+                        <Text style={styles.smallOutlineBtnText}>Load File</Text>
+                      </TouchableOpacity>
+                    </>
+                  )}
+                </View>
               </View>
 
               <TextInput
@@ -1197,7 +1340,7 @@ export default function AdvancedProviderDiagnostics({
                 onChangeText={setScriptInput}
                 multiline
                 numberOfLines={5}
-                placeholder={`Paste a cURL command, JS fetch(...), Python requests.post(...), or JSON format here:\n\ncurl https://api.provider.com/v1/chat/completions \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -d '{"model":"my-model","messages":[{"role":"user","content":"Hi"}]}'`}
+                placeholder={`Paste opencode.json, Codex CLI TOML, cURL, JS fetch, Python, or JSON config here:\n\nmodel_provider = "my_gateway"\n[model_providers.my_gateway]\nbase_url = "https://api.provider.com/v1"\nwire_api = "responses"`}
                 placeholderTextColor={IDE.muted}
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -1209,7 +1352,7 @@ export default function AdvancedProviderDiagnostics({
                   onPress={() => handleImportScript()}
                 >
                   <FileCode2 size={12} color={IDE.primary} />
-                  <Text style={styles.primaryBtnText}>Parse, Apply & Auto-Probe Models</Text>
+                  <Text style={styles.primaryBtnText}>Parse, Save Permanently &amp; Probe</Text>
                 </TouchableOpacity>
               </View>
 
@@ -1279,26 +1422,48 @@ export default function AdvancedProviderDiagnostics({
               />
 
               <Text style={styles.label}>Chat Endpoint URL (supports {'{{model}}'})</Text>
-              <TextInput
-                style={styles.input}
-                value={draftFormat.chatUrl}
-                onChangeText={v => setDraftFormat(prev => ({ ...prev, chatUrl: v }))}
-                placeholder="https://api.example.com/v1/chat/completions"
-                placeholderTextColor={IDE.muted}
-                autoCapitalize="none"
-                autoCorrect={false}
-              />
+              <View style={styles.rowGap}>
+                <TextInput
+                  style={[styles.input, { flex: 1 }]}
+                  value={draftFormat.chatUrl}
+                  onChangeText={v => setDraftFormat(prev => ({ ...prev, chatUrl: v }))}
+                  placeholder="https://api.example.com/v1/chat/completions"
+                  placeholderTextColor={IDE.muted}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                {draftFormat.chatUrl.length > 0 && (
+                  <TouchableOpacity
+                    style={styles.clearIconBtn}
+                    onPress={() => setDraftFormat(prev => ({ ...prev, chatUrl: '' }))}
+                    accessibilityLabel="Clear Chat Endpoint URL"
+                  >
+                    <X size={13} color={IDE.muted} />
+                  </TouchableOpacity>
+                )}
+              </View>
 
               <Text style={styles.label}>Models Endpoint URL (blank = auto-probe)</Text>
-              <TextInput
-                style={styles.input}
-                value={draftFormat.modelsUrl}
-                onChangeText={v => setDraftFormat(prev => ({ ...prev, modelsUrl: v }))}
-                placeholder="https://api.example.com/v1/models"
-                placeholderTextColor={IDE.muted}
-                autoCapitalize="none"
-                autoCorrect={false}
-              />
+              <View style={styles.rowGap}>
+                <TextInput
+                  style={[styles.input, { flex: 1 }]}
+                  value={draftFormat.modelsUrl}
+                  onChangeText={v => setDraftFormat(prev => ({ ...prev, modelsUrl: v }))}
+                  placeholder="https://api.example.com/v1/models (or leave empty)"
+                  placeholderTextColor={IDE.muted}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                {draftFormat.modelsUrl.length > 0 && (
+                  <TouchableOpacity
+                    style={styles.clearIconBtn}
+                    onPress={() => setDraftFormat(prev => ({ ...prev, modelsUrl: '' }))}
+                    accessibilityLabel="Clear Models Endpoint URL"
+                  >
+                    <X size={13} color={IDE.muted} />
+                  </TouchableOpacity>
+                )}
+              </View>
 
               <Text style={styles.label}>Auth Header Type</Text>
               <View style={styles.chipWrap}>
@@ -1432,18 +1597,22 @@ export default function AdvancedProviderDiagnostics({
                   onPress={() => handleSaveCustomFormat(false)}
                 >
                   <CheckCircle2 size={12} color={IDE.primary} />
-                  <Text style={styles.primaryBtnText}>Save & Probe Models</Text>
+                  <Text style={styles.primaryBtnText}>Save &amp; Probe Models</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={[styles.accentBtn, { flex: 1, justifyContent: 'center' }]}
                   onPress={() => handleSaveCustomFormat(true)}
                 >
                   <Play size={12} color={IDE.accent} />
-                  <Text style={styles.accentBtnText}>Save & Test Chat</Text>
+                  <Text style={styles.accentBtnText}>Save &amp; Test Chat</Text>
                 </TouchableOpacity>
                 <TouchableOpacity style={styles.secondaryBtn} onPress={handleCopyFormatJson}>
                   <Copy size={12} color={IDE.text} />
                   <Text style={styles.secondaryBtnText}>Copy JSON</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.dangerBtn} onPress={handleResetCustomFormat}>
+                  <Trash2 size={12} color="#f87171" />
+                  <Text style={styles.dangerBtnText}>Clear / Reset</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -1690,12 +1859,38 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: IDE.text,
   },
+  dangerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    borderRadius: 8,
+    backgroundColor: '#ef444418',
+    borderWidth: 1,
+    borderColor: '#ef444455',
+  },
+  dangerBtnText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#f87171',
+  },
+  clearIconBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: IDE.border,
+    backgroundColor: IDE.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   smallOutlineBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
     paddingHorizontal: 8,
-    paddingVertical: 4,
+    paddingVertical: 6,
     borderRadius: 6,
     borderWidth: 1,
     borderColor: IDE.primary + '80',

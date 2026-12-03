@@ -107,6 +107,7 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
     resolveEffectiveProviderAndKey,
     recordPoolTokenUsage,
     getFallbackSettings,
+    persistProviderProtocolSwitch,
     todos,
     memos,
     addTodo,
@@ -630,8 +631,11 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
             [],
             subSystemPrompt,
             settings.customEndpoint || undefined,
-            settings.autoFallback ? getFallbackSettings() : undefined,
+            getFallbackSettings(),
           );
+          if (subResp.switchedProtocol) {
+            persistProviderProtocolSwitch(resolvedAuth.provider, subResp.switchedProtocol);
+          }
           if (subResp.tokenUsage) {
             recordPoolTokenUsage(subResp.tokenUsage, resolvedAuth.poolKeyId, taskDesc, {
               provider: resolvedAuth.provider,
@@ -909,7 +913,7 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
           '- Technology decisions?\n\n' +
           'Always reply in English.';
         
-        const fallbackSettings = settings.autoFallback ? getFallbackSettings() : undefined;
+        const fallbackSettings = getFallbackSettings();
         const questionMessages: ChatMessage[] = [{
           id: genId(), role: 'user', content: questionPrompt, timestamp: Date.now(),
         }];
@@ -925,6 +929,9 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
             settings.customEndpoint || undefined,
             fallbackSettings,
           );
+          if (questionsResponse.switchedProtocol) {
+            persistProviderProtocolSwitch(effectiveProvider, questionsResponse.switchedProtocol);
+          }
           
           const questionsText = typeof questionsResponse.content === 'string' ? questionsResponse.content : '';
           if (!questionsText.trim()) throw new Error('No questions received');
@@ -981,7 +988,7 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
         timestamp: Date.now(),
       }];
 
-      const fallbackSettings = settings.autoFallback ? getFallbackSettings() : undefined;
+      const fallbackSettings = getFallbackSettings();
 
       const response = await callAI(
         effectiveProvider,
@@ -993,6 +1000,9 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
         settings.customEndpoint || undefined,
         fallbackSettings,
       );
+      if (response.switchedProtocol) {
+        persistProviderProtocolSwitch(effectiveProvider, response.switchedProtocol);
+      }
 
       const parsedTasks = parsePlanFromAI(response.content);
       if (!parsedTasks || !Array.isArray(parsedTasks) || parsedTasks.length === 0) {
@@ -1138,7 +1148,7 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
           timestamp: Date.now(),
         }];
 
-        const fallbackSettings = settings.autoFallback ? getFallbackSettings() : undefined;
+        const fallbackSettings = getFallbackSettings();
         let iterations = 0;
         let taskDone = false;
 
@@ -1150,6 +1160,9 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
             compressedMsgs, webTools, searchPrompt,
             settings.customEndpoint || undefined, fallbackSettings,
           );
+          if (response.switchedProtocol) {
+            persistProviderProtocolSwitch(effectiveProvider, response.switchedProtocol);
+          }
 
           if (!response.toolCalls || response.toolCalls.length === 0) {
             messages = [...messages, { id: genId(), role: 'assistant', content: response.content || '', timestamp: Date.now() }];
@@ -1249,13 +1262,16 @@ Investigate all options thoroughly.`;
 
         const thinkMsgs: ChatMessage[] = [{ id: genId(), role: 'user', content: baseThinkPrompt, timestamp: Date.now() }];
         const readOnlyTools = TOOL_DEFINITIONS.filter(t => ['read_file', 'read_lines', 'list_directory', 'search_files', 'get_project_tree', 'get_file_info', 'think', 'get_active_tools'].includes(t.name));
-        const fallbackSettings = settings.autoFallback ? getFallbackSettings() : undefined;
+        const fallbackSettings = getFallbackSettings();
 
         const response = await callAI(
           effectiveProvider, apiKey, safeModel,
           thinkMsgs, readOnlyTools, 'Always answer in English. Be VERY analytical, thorough, and deep. Think slowly and systematically. Use only read-only tools for analysis.',
           settings.customEndpoint || undefined, fallbackSettings,
         );
+        if (response.switchedProtocol) {
+          persistProviderProtocolSwitch(effectiveProvider, response.switchedProtocol);
+        }
 
         updateTaskInPlan(planId, task.id, t => ({
           ...t, status: 'completed', completedAt: Date.now(),
@@ -1324,6 +1340,7 @@ Investigate all options thoroughly.`;
       betaAgentLearning: activeLearning,
       learningEnabled: activeLearning,
       toolPermissions: settings.yoloMode ? undefined : settings.toolPermissions,
+      reasoningMode: settings.reasoningMode || 'auto',
     }) + yamlSkillsBlock;
 
     const customTemplateInstructions = matchedCustomTemplate
@@ -1360,7 +1377,7 @@ Investigate all options thoroughly.`;
     let consecutiveApiErrors = 0;
     let lastApiErrorMessage = '';
 
-    const fallbackSettings = settings.autoFallback ? getFallbackSettings() : undefined;
+    const fallbackSettings = getFallbackSettings();
 
     while (iterations < maxIterations && !abortRef.current && !taskDone) {
       iterations++;
@@ -1378,6 +1395,9 @@ Investigate all options thoroughly.`;
           settings.customEndpoint || undefined,
           fallbackSettings,
         );
+        if (response.switchedProtocol) {
+          persistProviderProtocolSwitch(effectiveProvider, response.switchedProtocol);
+        }
         consecutiveApiErrors = 0;
         if (response.tokenUsage) {
           recordPoolTokenUsage(
@@ -1779,7 +1799,7 @@ Investigate all options thoroughly.`;
           summaryAuth.apiKey || getApiKey() || (effectiveProvider === 'rork' ? 'rork_builtin' : '');
         const safeModel = resolveDefaultModel(effectiveProvider, summaryAuth.model || settings.selectedModel);
         const summaryContext = buildFinalSummaryContext(currentPlan.userRequest, pTasks, allCreated, allModified, allDeleted, hasRealErrors);
-        const fallbackSettings = settings.autoFallback ? getFallbackSettings() : undefined;
+        const fallbackSettings = getFallbackSettings();
         const aiResponse = await generateFinalResponse(
           effectiveProvider,
           apiKey,

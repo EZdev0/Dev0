@@ -119,6 +119,7 @@ export const [ChatProvider, useChat] = createContextHook(() => {
     resolveEffectiveProviderAndKey,
     recordPoolTokenUsage,
     getFallbackSettings,
+    persistProviderProtocolSwitch,
     todos,
     memos,
     addTodo,
@@ -1128,9 +1129,7 @@ export const [ChatProvider, useChat] = createContextHook(() => {
             let subMsgs: ChatMessage[] = [initialUserMsg];
             appendSubAgentTranscriptMessage(agentSlug, initialUserMsg);
 
-            const fallbackSettings = settingsRef.current.autoFallback
-              ? getFallbackSettings()
-              : undefined;
+            const fallbackSettings = getFallbackSettings();
 
             for (let step = 0; step < 4; step++) {
               const t0 = Date.now();
@@ -1144,6 +1143,9 @@ export const [ChatProvider, useChat] = createContextHook(() => {
                 settingsRef.current.customEndpoint || undefined,
                 fallbackSettings,
               );
+              if (subResp.switchedProtocol) {
+                persistProviderProtocolSwitch(resolvedAuth.provider, subResp.switchedProtocol);
+              }
               const latencyMs = Date.now() - t0;
               if (subResp.tokenUsage) {
                 recordPoolTokenUsage(
@@ -1638,11 +1640,12 @@ export const [ChatProvider, useChat] = createContextHook(() => {
             agentMode: !effectiveNormalChatMode,
             customSystemPrompt: settings.customSystemPrompt,
             customChatModePrompt: settings.customChatModePrompt,
+            reasoningMode: settings.reasoningMode || 'auto',
           }) +
           yamlSkillsBlock +
           customAgentsBlock;
 
-        const fallbackSettings = settings.autoFallback ? getFallbackSettings() : undefined;
+        const fallbackSettings = getFallbackSettings();
         let conversationHistory = compressAndSanitizeMessagesForAPI(newMessages, {
           maxToolLength: MAX_TOOL_RESULT_LENGTH,
         });
@@ -1687,6 +1690,9 @@ export const [ChatProvider, useChat] = createContextHook(() => {
             settings.customEndpoint || undefined,
             fallbackSettings,
           );
+          if (response.switchedProtocol) {
+            persistProviderProtocolSwitch(turnProvider, response.switchedProtocol);
+          }
           const latencyMs = Date.now() - tStart;
 
           const validToolCalls = (response.toolCalls || []).filter(
@@ -2069,7 +2075,7 @@ export const [ChatProvider, useChat] = createContextHook(() => {
           },
         ];
 
-        const fallbackSettings = settings.autoFallback ? getFallbackSettings() : undefined;
+        const fallbackSettings = getFallbackSettings();
         const response = await callAI(
           resolvedAuth.provider as AIProviderType,
           apiKey || (resolvedAuth.provider === 'rork' ? 'rork_builtin' : ''),
@@ -2080,6 +2086,9 @@ export const [ChatProvider, useChat] = createContextHook(() => {
           settings.customEndpoint || undefined,
           fallbackSettings,
         );
+        if (response.switchedProtocol) {
+          persistProviderProtocolSwitch(resolvedAuth.provider, response.switchedProtocol);
+        }
 
         if (response.tokenUsage) {
           recordPoolTokenUsage(response.tokenUsage, resolvedAuth.poolKeyId);
@@ -2094,7 +2103,7 @@ export const [ChatProvider, useChat] = createContextHook(() => {
     }
 
     return transcript.slice(0, 3000);
-  }, [settings, resolveEffectiveProviderAndKey, recordPoolTokenUsage, getApiKey, getFallbackSettings]);
+  }, [settings, resolveEffectiveProviderAndKey, recordPoolTokenUsage, getApiKey, getFallbackSettings, persistProviderProtocolSwitch]);
 
   const applyChatCompression = useCallback((summary: string) => {
     const currentSize = JSON.stringify(manualMessagesRef.current).length;

@@ -107,6 +107,10 @@ export type CustomAuthType =
   | 'custom-header'
   | 'none';
 
+export type ReasoningMode = 'auto' | 'on' | 'off';
+
+export type ReasoningEffort = 'auto' | 'low' | 'medium' | 'high';
+
 export interface CustomProviderFormat {
   enabled: boolean;
   name: string;
@@ -149,6 +153,8 @@ export interface DynamicProviderProfile {
   modelsResponsePath?: string;
   modelIdField?: string;
   modelNameField?: string;
+  storeResponses?: boolean;
+  reasoningVariants?: string[];
   isCustom?: boolean;
   createdAt?: number;
   updatedAt?: number;
@@ -177,6 +183,8 @@ export interface AppSettings {
   persona: string;
   autoRetry: boolean;
   autoFallback: boolean;
+  reasoningMode?: ReasoningMode;
+  reasoningEffort?: ReasoningEffort;
   betaHtmlPreview: boolean;
   betaWebSearch: boolean;
   betaWebFetch: boolean;
@@ -944,6 +952,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   persona: 'standard',
   autoRetry: true,
   autoFallback: true,
+  reasoningMode: 'auto',
+  reasoningEffort: 'auto',
   betaHtmlPreview: false,
   betaWebSearch: false,
   betaWebFetch: false,
