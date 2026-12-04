@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import * as crypto from 'crypto';
+import { enforceApiRateLimit } from '@/utils/server-rate-limit';
 
 /**
  * Isolated Docker / Backend Sandbox API (`/api/sandbox`)
@@ -49,6 +50,13 @@ function resolveSafeSandboxPath(userId: string, relativeFilePath: string): strin
 }
 
 export async function POST(request: Request) {
+  const rateLimited = enforceApiRateLimit(request, {
+    bucket: 'api_sandbox',
+    maxRequests: 60,
+    windowMs: 60_000,
+  });
+  if (rateLimited) return rateLimited;
+
   try {
     const body = await request.json().catch(() => null);
     if (!body || typeof body !== 'object') {

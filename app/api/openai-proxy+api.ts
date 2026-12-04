@@ -40,6 +40,10 @@ import {
   buildWafChallengeDescriptor,
   sanitizeWafCookieHeader,
 } from '@/utils/waf-session';
+import {
+  enforceApiRateLimit,
+  getAdaptiveTimeoutMs,
+} from '@/utils/server-rate-limit';
 
 const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024; // 2 MB cap
 const STANDARD_ALLOWED_EXTRA_HEADERS = new Set([
@@ -114,6 +118,13 @@ function applyAuthHeaders(
 }
 
 export async function POST(req: Request): Promise<Response> {
+  const rateLimited = enforceApiRateLimit(req, {
+    bucket: 'api_openai_proxy',
+    maxRequests: 35,
+    windowMs: 60_000,
+  });
+  if (rateLimited) return rateLimited;
+
   const started = Date.now();
   try {
     const rawText = await req.text();
@@ -231,7 +242,10 @@ export async function POST(req: Request): Promise<Response> {
       : [];
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), diagnosticMode ? 25000 : 110000);
+    const timeoutMs = diagnosticMode
+      ? getAdaptiveTimeoutMs(25000, 8400)
+      : getAdaptiveTimeoutMs(110000, 9200);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
       const upstream = await safeServerFetch(

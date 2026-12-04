@@ -1,13 +1,32 @@
 import { ExpoRequest } from 'expo-router/server';
 import { safeServerFetch, validateOutboundUrl } from '@/utils/url-safety';
+import {
+  enforceApiRateLimit,
+  getAdaptiveTimeoutMs,
+  isServerlessNetlifyRuntime,
+} from '@/utils/server-rate-limit';
 
 export async function GET(request: ExpoRequest) {
+  const rateLimited = enforceApiRateLimit(request, {
+    bucket: 'api_fetch',
+    maxRequests: 40,
+    windowMs: 60_000,
+  });
+  if (rateLimited) return rateLimited;
+
+  const startedAt = Date.now();
+  const maxTotalBudgetMs = isServerlessNetlifyRuntime() ? 8200 : 25000;
+  const hasBudget = () => Date.now() - startedAt < maxTotalBudgetMs;
+
   try {
     const requestUrl = new URL(request.url);
     const targetUrl = requestUrl.searchParams.get('url');
 
     if (!targetUrl || !targetUrl.trim()) {
-      return Response.json({ error: 'Query parameter url is required' }, { status: 400 });
+      return Response.json(
+        { error: 'Query parameter url is required' },
+        { status: 400, headers: { 'X-Content-Type-Options': 'nosniff' } },
+      );
     }
 
     const urlCheck = validateOutboundUrl(targetUrl);
@@ -29,7 +48,7 @@ export async function GET(request: ExpoRequest) {
             Accept: 'text/plain',
             'X-Return-Format': 'markdown',
           },
-          signal: AbortSignal.timeout(7000),
+          signal: AbortSignal.timeout(getAdaptiveTimeoutMs(7000, 2700)),
         },
         { allowLocalLlmPorts: false, maxRedirects: 2 },
       );
@@ -41,6 +60,7 @@ export async function GET(request: ExpoRequest) {
             headers: {
               'Content-Type': 'text/plain; charset=utf-8',
               'Cache-Control': 'public, max-age=300',
+              'X-Content-Type-Options': 'nosniff',
             },
           });
         }
@@ -50,33 +70,36 @@ export async function GET(request: ExpoRequest) {
     }
 
     // Stage 2: Direct server-side fetch with hop-by-hop redirect validation
-    try {
-      const resp = await safeServerFetch(
-        cleanUrl,
-        {
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-            Accept: 'text/html,text/plain,application/json,*/*',
-          },
-          signal: AbortSignal.timeout(8000),
-        },
-        { allowLocalLlmPorts: false, maxRedirects: 3 },
-      );
-
-      if (resp.ok) {
-        const text = await resp.text();
-        if (text && text.trim().length > 0) {
-          return new Response(text, {
-            status: 200,
+    if (hasBudget()) {
+      try {
+        const resp = await safeServerFetch(
+          cleanUrl,
+          {
             headers: {
-              'Content-Type': 'text/plain; charset=utf-8',
-              'Cache-Control': 'public, max-age=300',
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+              Accept: 'text/html,text/plain,application/json,*/*',
             },
-          });
+            signal: AbortSignal.timeout(getAdaptiveTimeoutMs(8000, 2700)),
+          },
+          { allowLocalLlmPorts: false, maxRedirects: 3 },
+        );
+
+        if (resp.ok) {
+          const text = await resp.text();
+          if (text && text.trim().length > 0) {
+            return new Response(text, {
+              status: 200,
+              headers: {
+                'Content-Type': 'text/plain; charset=utf-8',
+                'Cache-Control': 'public, max-age=300',
+                'X-Content-Type-Options': 'nosniff',
+              },
+            });
+          }
         }
+      } catch (e) {
+        console.error('[fetch+api] Direct fetch error:', e);
       }
-    } catch (e) {
-      console.error('[fetch+api] Direct fetch error:', e);
     }
 
     // Stage 3: Rotating public CORS proxies
@@ -86,12 +109,13 @@ export async function GET(request: ExpoRequest) {
     ];
 
     for (const proxyUrl of proxyUrls) {
+      if (!hasBudget()) break;
       try {
         const proxyResp = await safeServerFetch(
           proxyUrl,
           {
             headers: { Accept: 'text/html,text/plain,*/*' },
-            signal: AbortSignal.timeout(7000),
+            signal: AbortSignal.timeout(getAdaptiveTimeoutMs(7000, 2200)),
           },
           { allowLocalLlmPorts: false, maxRedirects: 2 },
         );
@@ -103,6 +127,7 @@ export async function GET(request: ExpoRequest) {
               headers: {
                 'Content-Type': 'text/plain; charset=utf-8',
                 'Cache-Control': 'public, max-age=300',
+                'X-Content-Type-Options': 'nosniff',
               },
             });
           }

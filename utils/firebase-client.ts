@@ -129,14 +129,17 @@ export async function ensureFirebaseConfig(): Promise<FirebaseWebConfig | null> 
             headers: { Accept: 'application/json' },
           });
           if (!res.ok) return null;
-          const payload = (await res.json()) as { configured?: boolean; config?: unknown };
-          const normalized = normalizeFirebaseWebConfig(payload?.config);
+          const payload = (await res.json().catch(() => null)) as { configured?: boolean; config?: unknown } | null;
+          if (!payload || payload.configured === false) {
+            return null;
+          }
+          const normalized = normalizeFirebaseWebConfig(payload.config);
           if (normalized) {
             cachedConfig = normalized;
           }
           return normalized;
-        } catch (err) {
-          console.warn('[Firebase] Runtime config fetch failed:', err);
+        } catch {
+          // Graceful offline / guest-mode fallback when /api/firebase-config is unavailable
           return null;
         } finally {
           configFetchPromise = null;

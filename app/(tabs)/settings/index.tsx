@@ -19,6 +19,8 @@ import AdvancedProviderDiagnostics, {
 } from '@/components/AdvancedProviderDiagnostics';
 import DynamicProviderModal from '@/components/DynamicProviderModal';
 import WafChallengeModal from '@/components/WafChallengeModal';
+import LocalProviderQuickConnect from '@/components/LocalProviderQuickConnect';
+import { extractAndNormalizeLocalOrTunnelUrl } from '@/utils/local-connect-helper';
 import {
   AI_PROVIDERS,
   AIProtocolType,
@@ -1127,16 +1129,44 @@ export default function SettingsScreen() {
                           : 'http://localhost:11434')
                       }
                       onChangeText={(v) => {
+                        const engine = settings.selectedProvider as 'lmstudio' | 'ollama';
+                        const shouldSmartExtract =
+                          v.includes('\n') ||
+                          v.includes('|') ||
+                          v.includes('trycloudflare.com') ||
+                          v.includes('.ts.net') ||
+                          v.includes('ngrok');
+                        const extracted = shouldSmartExtract
+                          ? extractAndNormalizeLocalOrTunnelUrl(v, engine)
+                          : null;
+                        const finalValue = extracted && extracted.url ? extracted.url : v;
                         const nextMap = {
                           ...(settings.localProviderUrls || {}),
-                          [settings.selectedProvider]: v,
+                          [engine]: finalValue,
                         };
                         updateSettings({ localProviderUrls: nextMap });
+                        if (extracted && extracted.url && extracted.mode === 'https-tunnel') {
+                          refreshProviderModels(engine, extracted.url);
+                        }
+                      }}
+                      onBlur={() => {
+                        const engine = settings.selectedProvider as 'lmstudio' | 'ollama';
+                        const rawVal = settings.localProviderUrls?.[engine] || '';
+                        if (!rawVal.trim()) return;
+                        const extracted = extractAndNormalizeLocalOrTunnelUrl(rawVal, engine);
+                        if (extracted.url && extracted.url !== rawVal) {
+                          updateSettings({
+                            localProviderUrls: {
+                              ...(settings.localProviderUrls || {}),
+                              [engine]: extracted.url,
+                            },
+                          });
+                        }
                       }}
                       placeholder={
                         settings.selectedProvider === 'lmstudio'
-                          ? 'http://localhost:1234/v1 or https://xxx.trycloudflare.com/v1'
-                          : 'http://localhost:11434 or https://xxx.trycloudflare.com'
+                          ? 'http://localhost:1234/v1 or paste cloudflared URL'
+                          : 'http://localhost:11434 or paste cloudflared URL'
                       }
                       placeholderTextColor={IDE.muted}
                       autoCapitalize="none"
@@ -1186,10 +1216,27 @@ export default function SettingsScreen() {
                     </Text>
                     <Text style={{ fontSize: 10, color: IDE.accent }}>
                       {isLocalEndpointUrl(activeEndpointForProvider)
-                        ? 'Mode: Direct Localhost Browser Fetch (Enable CORS in server or use HTTPS tunnel on Netlify)'
-                        : 'Mode: HTTPS Tunnel / Public URL (Works from Netlify on any device via CORS-safe proxy)'}
+                        ? 'Direct Localhost Mode · Talks directly from your browser to your PC'
+                        : 'HTTPS Tunnel Mode · Works from Netlify on any desktop, phone, or tablet'}
                     </Text>
                   </View>
+
+                  <LocalProviderQuickConnect
+                    engine={settings.selectedProvider as 'lmstudio' | 'ollama'}
+                    currentUrl={activeEndpointForProvider}
+                    onApplyUrl={(normalizedUrl, shouldFetch) => {
+                      const engine = settings.selectedProvider as 'lmstudio' | 'ollama';
+                      updateSettings({
+                        localProviderUrls: {
+                          ...(settings.localProviderUrls || {}),
+                          [engine]: normalizedUrl,
+                        },
+                      });
+                      if (shouldFetch) {
+                        refreshProviderModels(engine, normalizedUrl);
+                      }
+                    }}
+                  />
                 </View>
               )}
 

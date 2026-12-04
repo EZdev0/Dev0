@@ -207,6 +207,9 @@ require('../__tests__/utils/multi-protocol-providers.test.ts');
 // 14. Load Cross-Device Live WAF Proxy & Open-Source Steel Browser REST Connector test
 require('../__tests__/utils/waf-live-captcha.test.ts');
 
+// 15. Load Public Netlify Readiness, Per-IP Rate Limiting & Local Quick-Connect test
+require('../__tests__/utils/public-netlify-readiness.test.ts');
+
 (async () => {
   for (const item of testQueue) {
     if (item.type === 'suite') {

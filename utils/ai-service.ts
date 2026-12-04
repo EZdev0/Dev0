@@ -2668,12 +2668,13 @@ async function callRork(
     ? JSON.stringify({ endpoint: RORK_URL, model: safeModel, messages: cleanedFormatted })
     : JSON.stringify({ model: safeModel, messages: cleanedFormatted });
 
-  const rorkMaxRetries = 2; // Initial attempt + up to 2 retries with exponential backoff
+  const rorkMaxRetries = isWeb ? 1 : 2; // Web `/api/chat` already runs server-side Pollinations fallback within Netlify's 10s budget
+  const attemptTimeoutMs = isWeb ? 11500 : 25000;
   let lastRorkError: any = null;
 
   for (let retry = 0; retry <= rorkMaxRetries; retry++) {
     const attemptController = new AbortController();
-    const attemptTimeout = setTimeout(() => attemptController.abort(), 25000);
+    const attemptTimeout = setTimeout(() => attemptController.abort(), attemptTimeoutMs);
     const onParentAbort = () => attemptController.abort();
     if (signal) {
       if (signal.aborted) {
@@ -2685,7 +2686,7 @@ async function callRork(
 
     try {
       if (retry > 0) {
-        const backoffMs = Math.min(500 * Math.pow(2, retry - 1), 2500);
+        const backoffMs = Math.min(500 * Math.pow(2, retry - 1), 2000);
         console.log(`[AI] Rork retry ${retry}/${rorkMaxRetries} after ${backoffMs}ms backoff...`);
         await sleep(backoffMs);
       }
@@ -2699,7 +2700,14 @@ async function callRork(
 
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
-        throw new Error('Rork API Error: ' + res.status + ' ' + errText);
+        const statusErr = new Error('Rork API Error: ' + res.status + ' ' + errText);
+        // On Netlify gateway timeouts (502/503/504) or per-IP rate limits (429),
+        // break immediately so client-side keyless Pollinations fallback runs right away.
+        if (isWeb && (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504)) {
+          lastRorkError = statusErr;
+          break;
+        }
+        throw statusErr;
       }
 
       const data = await res.json();
@@ -2733,6 +2741,10 @@ async function callRork(
     } catch (e: any) {
       lastRorkError = e;
       console.log(`[AI] Rork attempt ${retry + 1}/${rorkMaxRetries + 1} failed:`, e?.message || e);
+      // On Web, if `/api/chat` already aborted/timed out, skip retrying the gateway and fall back immediately
+      if (isWeb && e?.name === 'AbortError') {
+        break;
+      }
     } finally {
       clearTimeout(attemptTimeout);
       if (signal) {

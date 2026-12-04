@@ -33,6 +33,10 @@ import {
   verifyWafProxySessionToken,
 } from '@/utils/waf-proxy-engine';
 import { sanitizeWafCookieHeader } from '@/utils/waf-session';
+import {
+  enforceApiRateLimit,
+  getAdaptiveTimeoutMs,
+} from '@/utils/server-rate-limit';
 
 const NO_STORE_HEADERS = {
   'Cache-Control': 'no-store',
@@ -75,7 +79,7 @@ async function probeUpstreamWafClearance(
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 6000);
+  const timer = setTimeout(() => controller.abort(), getAdaptiveTimeoutMs(6000, 3500));
   try {
     const res = await safeServerFetch(
       targetUrl,
@@ -114,6 +118,13 @@ async function probeUpstreamWafClearance(
 }
 
 export async function POST(req: Request): Promise<Response> {
+  const rateLimited = enforceApiRateLimit(req, {
+    bucket: 'api_waf_session',
+    maxRequests: 30,
+    windowMs: 60_000,
+  });
+  if (rateLimited) return rateLimited;
+
   try {
     const body = await req.json().catch(() => ({}));
     const action = typeof body?.action === 'string' ? body.action.trim() : '';

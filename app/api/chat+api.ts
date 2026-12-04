@@ -1,5 +1,15 @@
 import { ExpoRequest } from 'expo-router/server';
 import { isAllowedExactHostUrl, safeServerFetch } from '@/utils/url-safety';
+import {
+  enforceApiRateLimit,
+  getAdaptiveTimeoutMs,
+  isServerlessNetlifyRuntime,
+} from '@/utils/server-rate-limit';
+
+const NO_STORE_HEADERS = {
+  'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
+};
 
 const RORK_DEFAULT_ENDPOINT = 'https://toolkit.rork.com/agent/chat';
 const POLLINATIONS_OPENAI_ENDPOINT = 'https://text.pollinations.ai/openai';
@@ -37,6 +47,13 @@ function normalizeMessagesForOpenAI(messages: any[]): { role: string; content: s
 }
 
 export async function POST(request: ExpoRequest) {
+  const rateLimited = enforceApiRateLimit(request, {
+    bucket: 'api_chat',
+    maxRequests: 35,
+    windowMs: 60_000,
+  });
+  if (rateLimited) return rateLimited;
+
   try {
     const body = await request.json();
     const endpoint: string = typeof body?.endpoint === 'string' && body.endpoint.trim()
@@ -47,7 +64,7 @@ export async function POST(request: ExpoRequest) {
     if (!hostCheck.allowed || !hostCheck.normalizedUrl) {
       return Response.json(
         { error: hostCheck.reason || 'Invalid endpoint' },
-        { status: 400, headers: { 'Cache-Control': 'no-store' } },
+        { status: 400, headers: NO_STORE_HEADERS },
       );
     }
 
@@ -62,7 +79,11 @@ export async function POST(request: ExpoRequest) {
           ? 'openai'
           : DEFAULT_RORK_MODEL;
 
-    // Try primary endpoint first with 2x exponential backoff retries (when targeting Rork)
+    const onNetlify = isServerlessNetlifyRuntime();
+    const rorkAttemptTimeoutMs = getAdaptiveTimeoutMs(18000, 4200);
+    const pollTimeoutMs = getAdaptiveTimeoutMs(35000, 4400);
+
+    // Try primary endpoint first (1 fast attempt on Netlify Free Tier so Pollinations fallback still fits inside 10s)
     if (isRorkHost) {
       const rorkPayload = body.messages
         ? { ...body, model: safeModel, messages: body.messages }
@@ -70,7 +91,7 @@ export async function POST(request: ExpoRequest) {
       delete rorkPayload.endpoint;
       const serializedRorkPayload = JSON.stringify(rorkPayload);
 
-      const maxRetries = 2;
+      const maxRetries = onNetlify ? 0 : 2;
       for (let attempt = 0; attempt <= maxRetries; attempt++) {
         try {
           if (attempt > 0) {
@@ -82,7 +103,7 @@ export async function POST(request: ExpoRequest) {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: serializedRorkPayload,
-              signal: AbortSignal.timeout(25000),
+              signal: AbortSignal.timeout(rorkAttemptTimeoutMs),
             },
             { allowLocalLlmPorts: false, maxRedirects: 2 },
           );
@@ -90,6 +111,7 @@ export async function POST(request: ExpoRequest) {
           if (response.ok) {
             const newHeaders = new Headers(response.headers);
             newHeaders.set('Cache-Control', 'no-store');
+            newHeaders.set('X-Content-Type-Options', 'nosniff');
             return new Response(response.body, {
               status: response.status,
               statusText: response.statusText,
@@ -118,7 +140,7 @@ export async function POST(request: ExpoRequest) {
           model: 'openai',
           messages: openAIMessages.length > 0 ? openAIMessages : [{ role: 'user', content: 'Hello' }],
         }),
-        signal: AbortSignal.timeout(45000),
+        signal: AbortSignal.timeout(pollTimeoutMs),
       },
       { allowLocalLlmPorts: false, maxRedirects: 2 },
     );
@@ -127,7 +149,7 @@ export async function POST(request: ExpoRequest) {
       const errText = await pollResponse.text().catch(() => 'Pollinations error');
       return Response.json(
         { error: `Fallback AI failed (${pollResponse.status}): ${errText}` },
-        { status: pollResponse.status, headers: { 'Cache-Control': 'no-store' } },
+        { status: pollResponse.status, headers: NO_STORE_HEADERS },
       );
     }
 
@@ -144,13 +166,13 @@ export async function POST(request: ExpoRequest) {
         usedFallback: true,
         fallbackProvider: 'pollinations',
       },
-      { headers: { 'Cache-Control': 'no-store' } },
+      { headers: NO_STORE_HEADERS },
     );
   } catch (error: any) {
     console.error('API proxy error:', error);
     return Response.json(
       { error: error.message || 'Internal Server Error' },
-      { status: 500, headers: { 'Cache-Control': 'no-store' } },
+      { status: 500, headers: NO_STORE_HEADERS },
     );
   }
 }

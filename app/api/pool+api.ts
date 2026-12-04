@@ -27,6 +27,7 @@ import {
   extractActualTokenUsage,
 } from '@/utils/free-ai-pool';
 import { resolveOpenAIChatCompletionsUrl, safeServerFetch, validateOutboundUrl } from '@/utils/url-safety';
+import { enforceApiRateLimit } from '@/utils/server-rate-limit';
 
 interface VaultKeyEntry {
   meta: SharedPoolKey;
@@ -102,6 +103,13 @@ export async function GET(req?: Request) {
 }
 
 export async function POST(req: Request) {
+  const rateLimited = enforceApiRateLimit(req, {
+    bucket: 'api_pool',
+    maxRequests: 40,
+    windowMs: 60_000,
+  });
+  if (rateLimited) return rateLimited;
+
   try {
     const body = await req.json();
     const action = String(body?.action || '').trim();

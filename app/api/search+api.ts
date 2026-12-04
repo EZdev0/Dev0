@@ -1,15 +1,39 @@
 import { ExpoRequest } from 'expo-router/server';
+import {
+  enforceApiRateLimit,
+  getAdaptiveTimeoutMs,
+  isServerlessNetlifyRuntime,
+} from '@/utils/server-rate-limit';
+
+const SAFE_TEXT_HEADERS = {
+  'Content-Type': 'text/plain; charset=utf-8',
+  'X-Content-Type-Options': 'nosniff',
+};
 
 export async function GET(request: ExpoRequest) {
+  const rateLimited = enforceApiRateLimit(request, {
+    bucket: 'api_search',
+    maxRequests: 40,
+    windowMs: 60_000,
+  });
+  if (rateLimited) return rateLimited;
+
+  const startedAt = Date.now();
+  const maxTotalBudgetMs = isServerlessNetlifyRuntime() ? 8200 : 25000;
+  const hasBudget = () => Date.now() - startedAt < maxTotalBudgetMs;
+
   try {
     const url = new URL(request.url);
     const query = url.searchParams.get('q');
 
     if (!query || !query.trim()) {
-      return Response.json({ error: 'Query parameter q is required' }, { status: 400 });
+      return Response.json(
+        { error: 'Query parameter q is required' },
+        { status: 400, headers: { 'X-Content-Type-Options': 'nosniff' } },
+      );
     }
 
-    const trimmed = query.trim();
+    const trimmed = query.trim().slice(0, 400);
 
     // Stage 1: Jina AI Reader over DuckDuckGo Lite (Markdown/Plaintext, zero API key)
     try {
@@ -19,14 +43,14 @@ export async function GET(request: ExpoRequest) {
           Accept: 'text/plain',
           'X-Return-Format': 'markdown',
         },
-        signal: AbortSignal.timeout(7000),
+        signal: AbortSignal.timeout(getAdaptiveTimeoutMs(7000, 2600)),
       });
       if (jinaResp.ok) {
         const jinaText = (await jinaResp.text()).trim();
         if (jinaText.length > 80 && !jinaText.toLowerCase().includes('access denied')) {
           return new Response(`### 🔍 Search results for: "${trimmed}"\n\n${jinaText.slice(0, 6000)}`, {
             status: 200,
-            headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+            headers: SAFE_TEXT_HEADERS,
           });
         }
       }
@@ -36,13 +60,14 @@ export async function GET(request: ExpoRequest) {
 
     // Stage 2: DuckDuckGo HTML search on server (Node.js fetch has no CORS)
     const results: { title: string; snippet: string; url: string }[] = [];
-    try {
-      const ddgResp = await fetch('https://html.duckduckgo.com/html/?q=' + encodeURIComponent(trimmed), {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        },
-        signal: AbortSignal.timeout(6000),
-      });
+    if (hasBudget()) {
+      try {
+        const ddgResp = await fetch('https://html.duckduckgo.com/html/?q=' + encodeURIComponent(trimmed), {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+          },
+          signal: AbortSignal.timeout(getAdaptiveTimeoutMs(6000, 2200)),
+        });
 
       if (ddgResp.ok) {
         const html = await ddgResp.text();
@@ -65,25 +90,26 @@ export async function GET(request: ExpoRequest) {
           }
         }
       }
-    } catch (e) {
-      console.error('[search+api] DDG HTML error:', e);
+      } catch (e) {
+        console.error('[search+api] DDG HTML error:', e);
+      }
     }
 
     // Stage 3: Pollinations SearchGPT keyless fallback
-    if (results.length === 0) {
+    if (results.length === 0 && hasBudget()) {
       try {
         const prompt = `Search the web and list facts with URLs for: ${trimmed}`;
         const pollUrl = `https://text.pollinations.ai/${encodeURIComponent(prompt)}?model=searchgpt`;
         const pollResp = await fetch(pollUrl, {
           headers: { Accept: 'text/plain' },
-          signal: AbortSignal.timeout(8000),
+          signal: AbortSignal.timeout(getAdaptiveTimeoutMs(8000, 2500)),
         });
         if (pollResp.ok) {
           const pollText = (await pollResp.text()).trim();
           if (pollText.length > 40) {
             return new Response(`### 🔍 Search results for: "${trimmed}"\n\n${pollText.slice(0, 6000)}`, {
               status: 200,
-              headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+              headers: SAFE_TEXT_HEADERS,
             });
           }
         }
@@ -93,10 +119,12 @@ export async function GET(request: ExpoRequest) {
     }
 
     // Stage 4: Wikipedia search API (DE + EN) & DuckDuckGo Instant Answer JSON API
-    if (results.length === 0) {
+    if (results.length === 0 && hasBudget()) {
       try {
         const ddgJsonUrl = `https://api.duckduckgo.com/?q=${encodeURIComponent(trimmed)}&format=json&no_html=1&skip_disambig=1`;
-        const ddgJsonResp = await fetch(ddgJsonUrl, { signal: AbortSignal.timeout(5000) });
+        const ddgJsonResp = await fetch(ddgJsonUrl, {
+          signal: AbortSignal.timeout(getAdaptiveTimeoutMs(5000, 1800)),
+        });
         if (ddgJsonResp.ok) {
           const ddgData = await ddgJsonResp.json();
           if (ddgData?.AbstractText && ddgData?.AbstractURL) {
@@ -115,9 +143,11 @@ export async function GET(request: ExpoRequest) {
         const isGerman = /[äöüß]|(?:wie|was|wo|warum|wann|wer|und|der|die|das)\b/i.test(trimmed);
         const wikiLangs = isGerman ? ['de', 'en'] : ['en', 'de'];
         for (const wikiLang of wikiLangs) {
-          if (results.length >= 5) break;
+          if (results.length >= 5 || !hasBudget()) break;
           const wikiUrl = `https://${wikiLang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(trimmed)}&format=json&srlimit=4&origin=*`;
-          const wikiResp = await fetch(wikiUrl, { signal: AbortSignal.timeout(5000) });
+          const wikiResp = await fetch(wikiUrl, {
+            signal: AbortSignal.timeout(getAdaptiveTimeoutMs(5000, 1800)),
+          });
 
           if (wikiResp.ok) {
             const data = await wikiResp.json();

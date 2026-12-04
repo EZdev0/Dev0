@@ -28,6 +28,10 @@ import {
   verifyWafProxySessionToken,
 } from '@/utils/waf-proxy-engine';
 import { sanitizeWafCookieHeader } from '@/utils/waf-session';
+import {
+  enforceApiRateLimit,
+  getAdaptiveTimeoutMs,
+} from '@/utils/server-rate-limit';
 
 const MAX_PROXY_REQUEST_BYTES = 256 * 1024; // 256 KB cap for Captcha form/XHR payloads
 const MAX_PROXY_RESPONSE_BYTES = 4 * 1024 * 1024; // 4 MB cap for proxied assets/HTML
@@ -74,6 +78,13 @@ function renderFriendlyErrorHtml(title: string, detail: string): Response {
 }
 
 async function handleWafProxyRequest(req: Request): Promise<Response> {
+  const rateLimited = enforceApiRateLimit(req, {
+    bucket: 'api_waf_proxy',
+    maxRequests: 120,
+    windowMs: 60_000,
+  });
+  if (rateLimited) return rateLimited;
+
   try {
     const reqUrl = new URL(req.url);
     const token = reqUrl.searchParams.get('token') || '';
@@ -161,7 +172,7 @@ async function handleWafProxyRequest(req: Request): Promise<Response> {
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 14000);
+    const timer = setTimeout(() => controller.abort(), getAdaptiveTimeoutMs(14000, 8200));
 
     try {
       const upstreamRes = await safeServerFetch(

@@ -16,6 +16,7 @@ import { UsernameSetupModal } from '@/components/UsernameSetupModal';
 import { SubAgentStudioModal } from '@/components/SubAgentStudioModal';
 import TutorialModal from '@/components/TutorialModal';
 import MasterConceptModal from '@/components/MasterConceptModal';
+import AppErrorBoundary from '@/components/AppErrorBoundary';
 import { discoverYamlSkills, repairCorruptedSkillContent } from '@/utils/skill-loader';
 
 SplashScreen.preventAutoHideAsync();
@@ -192,21 +193,23 @@ export default function RootLayout() {
   }, []);
 
   return (
-    <QueryClientProvider client={queryClient}>
-      <GestureHandlerRootView style={{ flex: 1 }}>
-        <AppProvider>
-          <ProjectProvider>
-            <ChatProvider>
-              <AgentProvider>
-                <StatusBar style="light" />
-                <RootLayoutNav />
-                <GlobalModalsHost />
-                <SponsorOverlay />
-              </AgentProvider>
-            </ChatProvider>
-          </ProjectProvider>
-        </AppProvider>
-      </GestureHandlerRootView>
-    </QueryClientProvider>
+    <AppErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <GestureHandlerRootView style={{ flex: 1 }}>
+          <AppProvider>
+            <ProjectProvider>
+              <ChatProvider>
+                <AgentProvider>
+                  <StatusBar style="light" />
+                  <RootLayoutNav />
+                  <GlobalModalsHost />
+                  <SponsorOverlay />
+                </AgentProvider>
+              </ChatProvider>
+            </ProjectProvider>
+          </AppProvider>
+        </GestureHandlerRootView>
+      </QueryClientProvider>
+    </AppErrorBoundary>
   );
 }

@@ -42,6 +42,10 @@ import {
   sanitizeWafCookieHeader,
   WafChallengeDescriptor,
 } from '@/utils/waf-session';
+import {
+  enforceApiRateLimit,
+  getAdaptiveTimeoutMs,
+} from '@/utils/server-rate-limit';
 
 const NO_STORE_HEADERS = {
   'Cache-Control': 'no-store',
@@ -351,6 +355,13 @@ async function runSingleProbe(
 }
 
 export async function POST(req: Request): Promise<Response> {
+  const rateLimited = enforceApiRateLimit(req, {
+    bucket: 'api_models',
+    maxRequests: 45,
+    windowMs: 60_000,
+  });
+  if (rateLimited) return rateLimited;
+
   try {
     const body = await req.json().catch(() => ({}));
     const rawEndpoint = typeof body?.endpoint === 'string' ? body.endpoint.trim() : '';
@@ -500,7 +511,7 @@ export async function POST(req: Request): Promise<Response> {
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 16000);
+    const timer = setTimeout(() => controller.abort(), getAdaptiveTimeoutMs(16000, 8200));
     const attempts: ModelProbeAttempt[] = [];
     let lastRawPreview = '';
     let lastErrorStatus = 200;
