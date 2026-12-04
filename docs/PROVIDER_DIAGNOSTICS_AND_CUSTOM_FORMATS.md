@@ -80,21 +80,28 @@ Whenever `/api/models`, `/api/openai-proxy`, or a live Chat turn receives an HTM
 2. **Real Bot / Captcha Challenge (`isWafChallenge: true`):** The proxy emits a structured `wafChallenge` descriptor (`providerHost`, `challengeUrl`, `vendor`, `summary`, `suggestedActions`, `alternateBaseUrls`) and returns `WAF_CHALLENGE_BLOCKED`, opening the interactive **Security Verification Required** modal (`WafChallengeModal`).
 3. **Plain HTML Page (`isHtml: true, isWafChallenge: false`):** The proxy returns `HTML_NOT_JSON` **without** emitting `wafChallenge` or opening a Captcha modal, showing an endpoint-path hint instead.
 
-### 3.2 Platform-Specific Verification
+### 3.2 Cross-Device Live Captcha Verification (Hybrid 2-Method Cascade)
+Dev0 renders the real interactive Captcha directly inside `WafChallengeModal` across **every device** (desktop web, Android/iOS tablets and phones without DevTools, and native mobile apps):
+
 - **Native iOS & Android (`react-native-webview`):**
   - Renders the provider's verification challenge directly inside an embedded WebView.
   - Once you complete the slider/captcha, Dev0 captures the host-scoped clearance cookie (`acw_sc__v2`, `cf_clearance`, `aws-waf-token`, etc.) into ephemeral in-memory storage and automatically retries your pending request.
-- **Web Browser (Iframe & CORS Safe):**
-  - Because browsers block cross-origin third-party cookies inside sandboxes, Dev0 provides a guided verification workflow:
-    1. **Alternate Gateway Retry** (one-tap switch if your provider profile defines `alternateBaseUrls`).
-    2. **Open Verification Page** (opens the host in a browser tab via `Linking.openURL` so you can complete the captcha).
-    3. **Direct Browser Retry** (retries from your own browser IP if the host permits CORS).
-    4. **Host-Scoped Clearance Cookie (Memory-Only):** Optionally paste the verification cookie (e.g. `acw_sc__v2=...` or `cf_clearance=...`) scoped strictly to that single host, then tap **Verify & Retry**.
+- **Web Browser — Automatic 2-Method Cascade (`/api/waf-session` + `/api/waf-proxy`):**
+  1. **Method 1 — Built-In Same-Origin Interactive Captcha Frame (Zero-Config Serverless Default):**
+     - Works immediately on Netlify Functions and localhost with **zero extra server or Docker setup**.
+     - Issues a short-lived (10-minute) HMAC-SHA256 session token locked to the single challenged provider host, strips framing blockers (`X-Frame-Options` / `CSP frame-ancestors`), rewrites same-host challenge assets safely inside a sandboxed iframe, and captures both JS-computed cookies (`document.cookie`, such as Aliyun's `acw_sc__v2`) and server-issued `Set-Cookie` headers over the exact same egress IP.
+     - Automatically verifies clearance against the upstream endpoint and retries your blocked request immediately.
+  2. **Method 2 — Open-Source Steel Browser Live View (Optional Docker / Cloud Upgrade for Strict WAFs):**
+     - Automatically detected when running the included Apache-2.0 **Steel Browser** companion (`docker compose -f docker-compose.sandbox.yml --profile waf-browser up -d`, port `3005`) or when configured via `STEEL_BROWSER_URL` / **Settings → Beta → Live Captcha Remote Browser**.
+     - Uses pure HTTP REST calls (`/v1/sessions`, `/commands`, `/context`, `/release`) — zero Playwright binary bundled into serverless functions — to stream a real interactive Chromium session inside the modal, extract host-scoped cookies automatically upon completion, release the container session, and retry immediately.
+  3. **Zero-Dead-End Fallbacks (Collapsed under *More Options & Manual Clearance*):**
+     - One-tap **Direct Retry** from your own IP, **Alternate Gateway** mirror switching, external tab opening, and optional manual host-scoped cookie paste remain available without cluttering mobile/tablet screens.
 
-### 3.3 Ephemeral Security Guarantees for WAF Clearance
-- **Memory-Only & Auto-Expiring:** WAF clearance values are stored strictly in a JavaScript `Map` in memory with a **30-minute TTL**, never written to `localStorage`, `AsyncStorage`, `IndexedDB`, or Firestore, and cleared automatically on sign-out or via **Clear**.
-- **Strict Single-Host Scoping:** A clearance cookie stored for `api.host-a.example` is **never** sent to `host-b.example` or parent/sibling domains.
-- **Redirect Stripping & Header Hygiene:** `safeServerFetch` strips `Cookie` headers unconditionally on every redirect hop, rejects CR/LF or control characters, and scrubs all WAF tokens and `Cookie:` headers from every diagnostic log and `.txt`/`.json` export.
+### 3.3 Ephemeral Security Guarantees for WAF Clearance & Interactive Proxy
+- **No Open-Proxy Abuse:** Every `/api/waf-proxy` request requires a valid, unexpired HMAC-SHA256 session token bound to one validated public provider hostname (`allowedHost`). Private/loopback/cloud-metadata IPs and unrelated domains are blocked on every request and redirect hop.
+- **Memory-Only & Auto-Expiring:** WAF clearance values live strictly in ephemeral memory (**30-minute TTL** client host map, **10-minute TTL** server session jar), never written to `localStorage`, `AsyncStorage`, `IndexedDB`, or Firestore, and cleared automatically on sign-out or via **Clear**.
+- **Strict Single-Host Scoping & Redirect Hygiene:** Cookies are never attached to third-party Captcha CDN domains, upstream `Set-Cookie` headers are never set on Dev0's own origin, `safeServerFetch` strips `Cookie` unconditionally on every redirect hop, and all tokens are scrubbed from diagnostics and logs.
+
 
 ---
 

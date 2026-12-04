@@ -19,3 +19,21 @@ services:
     environment:
       - SANDBOX_MODE=docker_isolated
       - NO_HOST_FS_ACCESS=1
+
+  # Optional Open-Source Remote Browser for Live In-Modal WAF / Captcha Verification (Method 2)
+  # Start with: docker compose -f docker-compose.sandbox.yml --profile waf-browser up -d
+  dev0-steel-browser:
+    image: ghcr.io/steel-dev/steel-browser:latest
+    container_name: dev0-steel-browser
+    profiles:
+      - waf-browser
+    ports:
+      - "3005:3000"
+      - "9223:9223"
+    environment:
+      - PORT=3000
+      - NODE_ENV=production
+      - ENABLE_COMMANDS_API=true
+    shm_size: "1gb"
+    restart: unless-stopped
+

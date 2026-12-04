@@ -133,6 +133,17 @@ const createMatchers = (actual, isNot = false) => ({
     const pass = typeof actual === 'string' && regex.test(actual);
     if (isNot ? pass : !pass) throw new Error(`Expected ${JSON.stringify(actual)} ${isNot ? 'not to match' : 'to match'} ${regex}`);
   },
+  toThrow: () => {
+    let threw = false;
+    if (typeof actual === 'function') {
+      try {
+        actual();
+      } catch {
+        threw = true;
+      }
+    }
+    if (isNot ? threw : !threw) throw new Error(`Expected function ${isNot ? 'not ' : ''}to throw`);
+  },
 });
 
 global.expect = (actual) => ({
@@ -192,6 +203,9 @@ require('../__tests__/integration/full-system-security-and-parity.test.ts');
 
 // 13. Load Multi-Protocol AI Architecture & All 21 Providers test
 require('../__tests__/utils/multi-protocol-providers.test.ts');
+
+// 14. Load Cross-Device Live WAF Proxy & Open-Source Steel Browser REST Connector test
+require('../__tests__/utils/waf-live-captcha.test.ts');
 
 (async () => {
   for (const item of testQueue) {

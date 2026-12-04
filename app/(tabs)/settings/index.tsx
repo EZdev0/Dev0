@@ -96,6 +96,47 @@ export default function SettingsScreen() {
   const [showDynamicProviderModal, setShowDynamicProviderModal] = useState<boolean>(false);
   const [editingProviderProfile, setEditingProviderProfile] = useState<DynamicProviderProfile | null>(null);
   const [pendingModelsWafChallenge, setPendingModelsWafChallenge] = useState<WafChallengeDescriptor | null>(null);
+  const [remoteBrowserProbe, setRemoteBrowserProbe] = useState<{
+    testing: boolean;
+    ok?: boolean;
+    message?: string;
+  }>({ testing: false });
+
+  const handleTestRemoteBrowser = useCallback(async () => {
+    setRemoteBrowserProbe({ testing: true });
+    try {
+      const res = await fetch('/api/waf-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'capabilities',
+          remoteBrowserUrl: settings.remoteBrowserUrl?.trim() || undefined,
+          remoteBrowserApiKey: settings.remoteBrowserApiKey?.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data?.remoteBrowserAvailable) {
+        setRemoteBrowserProbe({
+          testing: false,
+          ok: true,
+          message: `Connected: ${data.remoteBrowserLabel || 'Steel Remote Browser'} ready for strict WAF challenges.`,
+        });
+      } else {
+        setRemoteBrowserProbe({
+          testing: false,
+          ok: false,
+          message:
+            'No remote browser reachable. Built-in Live Captcha Frame (Method 1) remains active automatically with zero setup.',
+        });
+      }
+    } catch {
+      setRemoteBrowserProbe({
+        testing: false,
+        ok: false,
+        message: 'Could not reach /api/waf-session to test remote browser capabilities.',
+      });
+    }
+  }, [settings.remoteBrowserApiKey, settings.remoteBrowserUrl]);
 
   const effectiveProviders = useMemo(
     () => getEffectiveProviders(settings),
@@ -2095,6 +2136,68 @@ export default function SettingsScreen() {
             </Text>
           </View>
 
+
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>LIVE CAPTCHA REMOTE BROWSER (OPTIONAL)</Text>
+            <Text style={styles.sectionSubtitle}>
+              Built-in Live Captcha Frame works automatically on all devices with zero setup. Optionally connect an open-source Steel Browser Docker container (port 3005) or cloud endpoint for strict origin-locked WAFs.
+            </Text>
+            <View style={styles.keyInputRow}>
+              <TextInput
+                style={styles.keyInput}
+                value={settings.remoteBrowserUrl || ''}
+                onChangeText={(text) => updateSettings({ remoteBrowserUrl: text })}
+                placeholder="http://127.0.0.1:3005 or https://your-steel-host"
+                placeholderTextColor={IDE.muted}
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+            </View>
+            <View style={[styles.keyInputRow, { marginTop: 8 }]}>
+              <TextInput
+                style={styles.keyInput}
+                value={settings.remoteBrowserApiKey || ''}
+                onChangeText={(text) => updateSettings({ remoteBrowserApiKey: text })}
+                placeholder="Optional Remote Browser API Key"
+                placeholderTextColor={IDE.muted}
+                autoCapitalize="none"
+                autoCorrect={false}
+                secureTextEntry
+              />
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 10 }}>
+              <TouchableOpacity
+                style={styles.openDashboardButton}
+                onPress={handleTestRemoteBrowser}
+                disabled={remoteBrowserProbe.testing}
+              >
+                <Text style={styles.openDashboardButtonText}>
+                  {remoteBrowserProbe.testing ? 'Checking...' : 'Test Remote Browser'}
+                </Text>
+              </TouchableOpacity>
+              {Boolean(settings.remoteBrowserUrl || settings.remoteBrowserApiKey) && (
+                <TouchableOpacity
+                  style={[styles.openDashboardButton, { backgroundColor: IDE.surface, borderWidth: 1, borderColor: IDE.border }]}
+                  onPress={() => {
+                    updateSettings({ remoteBrowserUrl: '', remoteBrowserApiKey: '' });
+                    setRemoteBrowserProbe({ testing: false });
+                  }}
+                >
+                  <Text style={[styles.openDashboardButtonText, { color: IDE.textSecondary }]}>Clear</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+            {remoteBrowserProbe.message && (
+              <Text
+                style={[
+                  styles.settingHint,
+                  { color: remoteBrowserProbe.ok ? IDE.accent : IDE.warning, marginTop: 8 },
+                ]}
+              >
+                {remoteBrowserProbe.message}
+              </Text>
+            )}
+          </View>
 
           <View style={styles.section}>
             <Text style={styles.sectionTitle}>TOOL MANAGEMENT</Text>

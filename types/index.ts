@@ -198,6 +198,8 @@ export interface AppSettings {
   customPlannerPrompt?: string;
   customChatModePrompt?: string;
   skillTriggerOverrides?: Record<string, SkillTriggerOverrideConfig>;
+  remoteBrowserUrl?: string;
+  remoteBrowserApiKey?: string;
   toolPermissions: Record<string, ToolPermission>;
 }
 
@@ -963,6 +965,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   betaSuperAgent: false,
   agentMode: false,
   hideSponsor: false,
+  remoteBrowserUrl: '',
+  remoteBrowserApiKey: '',
   toolPermissions: {},
 };
 
