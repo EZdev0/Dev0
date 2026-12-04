@@ -150,6 +150,178 @@ export function isLocalEndpointUrl(rawUrl: string): boolean {
   }
 }
 
+/**
+ * Returns true when the URL targets loopback (`localhost`, `127.0.0.1`, `0.0.0.0`, `[::1]`).
+ */
+export function isLoopbackEndpointUrl(rawUrl: string): boolean {
+  const candidate = normalizeCandidateScheme(rawUrl);
+  if (!candidate || candidate.startsWith('/')) return false;
+  try {
+    const parsed = new URL(candidate);
+    const host = stripBrackets(parsed.hostname.toLowerCase());
+    return (
+      host === 'localhost' ||
+      host === 'localhost.localdomain' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.endsWith('.localhost')
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns true when the URL targets a LAN / private-network host (e.g. `192.168.x.x`, `10.x.x.x`,
+ * `172.16-31.x.x`, or `.local`) rather than loopback. Browsers strictly block `https://` pages
+ * (such as Netlify deployments) from calling `http://192.168.x.x` as Mixed Active Content.
+ */
+export function isLanIpEndpointUrl(rawUrl: string): boolean {
+  return isLocalEndpointUrl(rawUrl) && !isLoopbackEndpointUrl(rawUrl);
+}
+
+export interface LocalEndpointGuidance {
+  isLocal: boolean;
+  isLanIp: boolean;
+  isLoopback: boolean;
+  isRemoteHttpsOrigin: boolean;
+  isMixedContentBlocked: boolean;
+  port: string;
+  engine: 'lmstudio' | 'ollama' | 'local';
+  headline: string;
+  explanation: string;
+  quickCommands: { label: string; command: string }[];
+}
+
+/**
+ * Produces actionable, browser-accurate diagnostics & copyable commands when connecting a
+ * web browser (especially an HTTPS Netlify deployment) to local LM Studio / Ollama / vLLM servers.
+ */
+export function buildLocalEndpointGuidance(
+  rawUrl: string,
+  options?: {
+    pageOrigin?: string;
+    providerId?: string;
+  },
+): LocalEndpointGuidance {
+  const candidate = normalizeCandidateScheme(rawUrl);
+  const isLocal = isLocalEndpointUrl(candidate);
+  const isLoopback = isLoopbackEndpointUrl(candidate);
+  const isLanIp = isLocal && !isLoopback;
+
+  let origin = options?.pageOrigin || '';
+  if (!origin && typeof window !== 'undefined' && window.location?.origin) {
+    origin = window.location.origin;
+  }
+  const isRemoteHttpsOrigin =
+    origin.toLowerCase().startsWith('https://') && !isLocalEndpointUrl(origin);
+
+  let parsedTarget: URL | null = null;
+  try {
+    if (candidate && !candidate.startsWith('/')) {
+      parsedTarget = new URL(candidate);
+    }
+  } catch {
+    parsedTarget = null;
+  }
+
+  const targetProtocol = parsedTarget?.protocol || 'http:';
+  const port =
+    parsedTarget?.port ||
+    (options?.providerId === 'lmstudio' ? '1234' : options?.providerId === 'ollama' ? '11434' : '1234');
+  const engine: 'lmstudio' | 'ollama' | 'local' =
+    options?.providerId === 'lmstudio' || port === '1234'
+      ? 'lmstudio'
+      : options?.providerId === 'ollama' || port === '11434'
+        ? 'ollama'
+        : 'local';
+
+  const isMixedContentBlocked = isRemoteHttpsOrigin && isLanIp && targetProtocol === 'http:';
+  const tunnelTarget = parsedTarget
+    ? `${parsedTarget.protocol}//${parsedTarget.host}`
+    : `http://localhost:${port}`;
+
+  const quickCommands: { label: string; command: string }[] = [];
+  if (engine === 'lmstudio') {
+    quickCommands.push({
+      label: 'LM Studio: Start Server with CORS',
+      command: 'lms server start --cors',
+    });
+  } else if (engine === 'ollama') {
+    quickCommands.push({
+      label: 'Ollama: Allow Browser CORS (macOS/Linux)',
+      command: 'OLLAMA_ORIGINS="*" ollama serve',
+    });
+    quickCommands.push({
+      label: 'Ollama: Allow Browser CORS (Windows PowerShell)',
+      command: '$env:OLLAMA_ORIGINS="*"; ollama serve',
+    });
+  }
+
+  quickCommands.push({
+    label: 'Free HTTPS Tunnel via Cloudflare (Works on Netlify & Mobile)',
+    command: `cloudflared tunnel --url ${tunnelTarget}`,
+  });
+  quickCommands.push({
+    label: 'Private HTTPS via Tailscale Funnel',
+    command: `tailscale funnel ${port}`,
+  });
+
+  if (isMixedContentBlocked) {
+    return {
+      isLocal,
+      isLanIp,
+      isLoopback,
+      isRemoteHttpsOrigin,
+      isMixedContentBlocked,
+      port,
+      engine,
+      headline: 'Browser Mixed Content Blocked HTTP LAN IP on HTTPS',
+      explanation: `Browsers block HTTPS pages (${origin}) from fetching plain HTTP LAN addresses (${tunnelTarget}), and cloud servers cannot reach private LAN IPs. Expose ${tunnelTarget} with a free HTTPS tunnel (cloudflared or Tailscale Funnel) and paste the https:// URL here, OR use http://localhost:${port} on the same computer with CORS enabled.`,
+      quickCommands,
+    };
+  }
+
+  if (isRemoteHttpsOrigin && isLoopback) {
+    return {
+      isLocal,
+      isLanIp,
+      isLoopback,
+      isRemoteHttpsOrigin,
+      isMixedContentBlocked: false,
+      port,
+      engine,
+      headline:
+        engine === 'lmstudio'
+          ? 'Could Not Reach Local LM Studio (Check Server & CORS)'
+          : engine === 'ollama'
+            ? 'Could Not Reach Local Ollama (Check Server & OLLAMA_ORIGINS)'
+            : 'Could Not Reach Local LLM Server (Check CORS or Use HTTPS Tunnel)',
+      explanation:
+        engine === 'lmstudio'
+          ? `Make sure LM Studio Server is running on port ${port} with "Enable CORS" turned ON (Developer -> Server Settings, or run "lms server start --cors"). If Firefox still blocks HTTP localhost from HTTPS, run a free Cloudflare HTTPS tunnel and paste the https:// URL.`
+          : engine === 'ollama'
+            ? `Make sure Ollama is running on port ${port} with CORS allowed (OLLAMA_ORIGINS="*" ollama serve). If your browser still blocks HTTP localhost from HTTPS, run a free Cloudflare HTTPS tunnel and paste the https:// URL.`
+            : `Make sure your local server is running on port ${port} with CORS enabled, or expose it via a free HTTPS tunnel (cloudflared / Tailscale Funnel) when using Netlify HTTPS.`,
+      quickCommands,
+    };
+  }
+
+  return {
+    isLocal,
+    isLanIp,
+    isLoopback,
+    isRemoteHttpsOrigin,
+    isMixedContentBlocked: false,
+    port,
+    engine,
+    headline: 'Local Server Unreachable',
+    explanation: `Ensure your local ${engine === 'lmstudio' ? 'LM Studio' : engine === 'ollama' ? 'Ollama' : 'LLM'} server is running at ${tunnelTarget} and allows CORS requests.`,
+    quickCommands,
+  };
+}
+
 function normalizeOpenAIEndpointRoot(rawEndpoint: string): {
   isRelative: boolean;
   alreadyChatCompletions: boolean;
@@ -194,7 +366,10 @@ export function resolveOpenAIChatCompletionsUrl(rawEndpoint: string): string {
   if (!base) return 'https://api.openai.com/v1/chat/completions';
   if (isRelative || alreadyChatCompletions) return base;
 
-  const stripped = base.replace(/\/(?:chat\/completions|chat|completions|models|responses)$/i, '');
+  const stripped = base.replace(
+    /\/(?:api\/(?:tags|chat|generate)|chat\/completions|chat|completions|models|responses)$/i,
+    '',
+  );
 
   // Perplexity serves directly at https://api.perplexity.ai/chat/completions (no /v1)
   try {
@@ -214,14 +389,18 @@ export function resolveOpenAIChatCompletionsUrl(rawEndpoint: string): string {
 
 /**
  * Resolves any user-provided OpenAI-compatible base or leaf URL cleanly to its
- * `/models` discovery endpoint without EVER creating double `/v1/v1` or `/v1/chat/v1`.
+ * `/models` discovery endpoint without EVER creating double `/v1/v1`, `/v1/chat/v1`,
+ * or `/api/tags/v1/models`.
  */
 export function resolveOpenAIModelsUrl(rawEndpoint: string): string {
   const { isRelative, base } = normalizeOpenAIEndpointRoot(rawEndpoint);
   if (!base) return 'https://api.openai.com/v1/models';
   if (isRelative) return base;
 
-  const stripped = base.replace(/\/(?:chat\/completions|chat|completions|models|responses)$/i, '');
+  const stripped = base.replace(
+    /\/(?:api\/(?:tags|chat|generate)|chat\/completions|chat|completions|models|responses)$/i,
+    '',
+  );
   if (/\/v\d+(?:beta|alpha)?(?:\/openai)?$/i.test(stripped)) {
     return `${stripped}/models`;
   }
@@ -321,6 +500,9 @@ export function detectEndpointProtocol(
     }
     if (/\/responses$/i.test(pathname)) {
       return 'openai-responses';
+    }
+    if (parsed.port === '1234') {
+      return 'openai-chat';
     }
     if (
       pathname.endsWith('/api/chat') ||

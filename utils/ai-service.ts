@@ -12,6 +12,7 @@ import {
 } from '@/utils/custom-adapter';
 import { profileToCustomFormat } from '@/utils/provider-registry';
 import {
+  buildLocalEndpointGuidance,
   detectEndpointProtocol,
   isLocalEndpointUrl,
   ResolvedProtocolType,
@@ -3063,6 +3064,7 @@ export async function callAI(
     provider === 'rork' ||
     provider === 'custom' ||
     provider === 'ollama' ||
+    provider === 'lmstudio' ||
     dynamicProfile?.authType === 'none' ||
     Boolean(dynamicProfile?.baseUrl && isLocalEndpointUrl(dynamicProfile.baseUrl));
 
@@ -3204,15 +3206,33 @@ export async function callAI(
         }
 
         if (error?.message?.includes('Failed to fetch') || error?.message?.includes('Network')) {
+          const effectiveLocalTarget =
+            (provider === 'custom'
+              ? customEndpoint
+              : dynamicProfile?.baseUrl || AI_PROVIDERS.find(p => p.id === provider)?.baseUrl || customEndpoint) || '';
+          const isLocalTarget =
+            provider === 'lmstudio' ||
+            provider === 'ollama' ||
+            (Boolean(effectiveLocalTarget) && isLocalEndpointUrl(effectiveLocalTarget));
+          if (isLocalTarget && effectiveLocalTarget) {
+            const guidance = buildLocalEndpointGuidance(effectiveLocalTarget, { providerId: provider });
+            if (guidance.isMixedContentBlocked) {
+              throw new Error(
+                `${guidance.headline}\n\n${guidance.explanation}\n\nQuick fix: ${guidance.quickCommands[0]?.command || 'cloudflared tunnel --url ' + effectiveLocalTarget}`,
+              );
+            }
+            if (attempt < maxRetries - 1) {
+              await sleep(1200);
+              continue;
+            }
+            throw new Error(
+              `${guidance.headline}\n\n${guidance.explanation}` +
+                (guidance.quickCommands[0] ? `\n\nCommand: ${guidance.quickCommands[0].command}` : ''),
+            );
+          }
           if (attempt < maxRetries - 1) {
             await sleep(2000);
             continue;
-          }
-          const isLocalCustom = provider === 'custom' && customEndpoint && isLocalEndpointUrl(customEndpoint);
-          if (isLocalCustom) {
-            throw new Error(
-              `Could not reach local endpoint (${customEndpoint}). Make sure LM Studio / Ollama / vLLM is running and allows CORS.`,
-            );
           }
           throw new Error('Network error while contacting AI endpoint. Please check your endpoint URL and internet connection.');
         }

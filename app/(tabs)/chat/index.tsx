@@ -272,7 +272,7 @@ export default function ChatScreen() {
   const hasApiKey = useMemo(() => {
     const prov = settings?.selectedProvider;
     if (!prov) return false;
-    if (prov === 'rork' || prov === 'ollama') return true;
+    if (prov === 'rork' || prov === 'ollama' || prov === 'lmstudio') return true;
     if (prov === 'custom') return Boolean(settings?.customEndpoint?.trim());
     return Boolean(getProviderApiKey(settings, prov));
   }, [settings]);

@@ -23,6 +23,7 @@ import {
 } from '@/utils/custom-adapter';
 import {
   detectEndpointProtocol,
+  isLocalEndpointUrl,
   resolveProviderChatUrl,
   resolveProviderModelsUrl,
   resolveRelativeProviderUrl,
@@ -65,7 +66,7 @@ export function starterConfigToProfile(cfg: AIProviderConfig): DynamicProviderPr
       ? 'x-api-key'
       : cfg.protocol === 'gemini'
         ? 'x-goog-api-key'
-        : cfg.protocol === 'ollama' || cfg.id === 'rork'
+        : cfg.protocol === 'ollama' || cfg.id === 'lmstudio' || cfg.id === 'rork'
           ? 'none'
           : 'bearer';
   return {
@@ -114,10 +115,24 @@ export function getEffectiveProviders(
       continue;
     }
     const override = customById.get(starter.id);
-    if (override) {
-      merged.push({ ...starterConfigToProfile(starter), ...override, id: starter.id });
+    const baseProfile = override
+      ? { ...starterConfigToProfile(starter), ...override, id: starter.id }
+      : starterConfigToProfile(starter);
+
+    const localUrlOverride = settings?.localProviderUrls?.[starter.id]?.trim();
+    if (localUrlOverride) {
+      const isStillLocal = isLocalEndpointUrl(localUrlOverride);
+      merged.push({
+        ...baseProfile,
+        baseUrl: localUrlOverride,
+        modelsUrl: resolveProviderModelsUrl(
+          localUrlOverride,
+          baseProfile.protocol === 'ollama' ? 'ollama' : 'openai-chat',
+        ),
+        preferProxyOnWeb: !isStillLocal,
+      });
     } else {
-      merged.push(starterConfigToProfile(starter));
+      merged.push(baseProfile);
     }
     seen.add(starter.id);
   }

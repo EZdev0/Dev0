@@ -1353,7 +1353,12 @@ export const [AppProvider, useApp] = createContextHook(() => {
 
     const pool = freePoolStateRef.current;
     // Check if user has a dedicated or shared Free Pool key available
-    if (pool.poolEnabled && (!directKey || prov === 'rork') && prov !== 'ollama') {
+    if (
+      pool.poolEnabled &&
+      (!directKey || prov === 'rork') &&
+      prov !== 'ollama' &&
+      prov !== 'lmstudio'
+    ) {
       const match = selectActivePoolKeyForUser(pool.sharedKeys, pool.currentUserId, prov);
       if (match) {
         return {
@@ -1373,7 +1378,7 @@ export const [AppProvider, useApp] = createContextHook(() => {
           (activeProfile.baseUrl && isLocalEndpointUrl(activeProfile.baseUrl))),
     );
 
-    if (directKey || prov === 'ollama' || isKeylessDynamic) {
+    if (directKey || prov === 'ollama' || prov === 'lmstudio' || isKeylessDynamic) {
       return { provider: prov, apiKey: directKey, model: settings.selectedModel };
     }
 
@@ -1409,6 +1414,12 @@ export const [AppProvider, useApp] = createContextHook(() => {
     const activeDynamicProfile = (settings.customProviders || []).find(
       p => p.id === settings.selectedProvider,
     );
+    const hasLocalUrlOverride = Boolean(
+      settings.localProviderUrls?.[settings.selectedProvider]?.trim(),
+    );
+    const effectiveProfileForRuntime =
+      activeDynamicProfile ||
+      (hasLocalUrlOverride ? resolveProviderProfile(settings, settings.selectedProvider) : undefined);
     return {
       ...dynamicKeys,
       openaiKey: settings.openaiKey || dynamicKeys.openai || '',
@@ -1428,7 +1439,9 @@ export const [AppProvider, useApp] = createContextHook(() => {
         settings.customFormat.enabled
           ? JSON.stringify(settings.customFormat)
           : '',
-      dynamicProviderJson: activeDynamicProfile ? JSON.stringify(activeDynamicProfile) : '',
+      dynamicProviderJson: effectiveProfileForRuntime
+        ? JSON.stringify(effectiveProfileForRuntime)
+        : '',
     };
   }, [settings]);
 

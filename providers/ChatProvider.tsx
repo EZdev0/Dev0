@@ -1570,6 +1570,7 @@ export const [ChatProvider, useChat] = createContextHook(() => {
           effectiveProvider === 'rork' ||
           effectiveProvider === 'custom' ||
           effectiveProvider === 'ollama' ||
+          effectiveProvider === 'lmstudio' ||
           activeProfile?.authType === 'none' ||
           Boolean(activeProfile?.baseUrl && isLocalEndpointUrl(activeProfile.baseUrl));
 

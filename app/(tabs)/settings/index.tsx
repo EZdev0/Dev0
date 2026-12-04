@@ -31,8 +31,10 @@ import {
   ReasoningMode,
 } from '@/types';
 import {
+  buildLocalEndpointGuidance,
   detectEndpointProtocol,
   isLocalEndpointUrl,
+  LocalEndpointGuidance,
   resolveProviderChatUrl,
   resolveProviderModelsUrl,
   resolveRelativeProviderUrl,
@@ -82,6 +84,7 @@ export default function SettingsScreen() {
     protocol?: string;
     message: string;
     wafChallenge?: WafChallengeDescriptor | null;
+    localGuidance?: LocalEndpointGuidance | null;
   } | null>(null);
   const [lastDiscoveryDiagnostics, setLastDiscoveryDiagnostics] =
     useState<ModelDiscoveryDiagnostics | null>(null);
@@ -218,7 +221,8 @@ export default function SettingsScreen() {
     const hasFreshModels =
       Boolean(cached) &&
       cached.models.length > 0 &&
-      (base.id !== 'custom' || cached.endpoint === activeEndpointForProvider);
+      ((base.id !== 'custom' && base.id !== 'lmstudio' && base.id !== 'ollama') ||
+        cached.endpoint === activeEndpointForProvider);
 
     if (base.id === 'custom') {
       if (hasFreshModels) {
@@ -373,18 +377,35 @@ export default function SettingsScreen() {
         let errorMsg = '';
         let detectedProto = resolvedProtocol;
         let detectedWafChallenge: WafChallengeDescriptor | null = null;
+        let detectedLocalGuidance: LocalEndpointGuidance | null = null;
 
-        // For local Ollama / LM Studio / vLLM, try direct browser fetch first (works even on Netlify)
+        // For local Ollama / LM Studio / vLLM, analyze browser HTTPS / Mixed Content / CORS first
         if (isLocal) {
+          const localGuidance = buildLocalEndpointGuidance(ep, { providerId: targetProviderId });
+
+          // Browser blocks HTTP LAN IPs (e.g. http://192.168.x.x) from HTTPS pages (Netlify) as Mixed Active Content.
+          // Do NOT fire a doomed mixed-content fetch or fall through to Netlify's cloud /api/models (which blocks private IPs).
+          if (localGuidance.isMixedContentBlocked) {
+            setModelsFetchStatus({
+              ok: false,
+              protocol: resolvedProtocol,
+              wafChallenge: null,
+              localGuidance,
+              message: localGuidance.headline,
+            });
+            return;
+          }
+
+          const isLmStudioTarget = targetProviderId === 'lmstudio' || ep.includes(':1234');
           const localCandidates: { url: string; proto: string }[] =
-            resolvedProtocol === 'ollama'
+            resolvedProtocol === 'ollama' && !isLmStudioTarget
               ? [
                   { url: resolveProviderModelsUrl(ep, 'ollama'), proto: 'ollama' },
                   { url: resolveProviderModelsUrl(ep, 'openai-chat'), proto: 'openai-chat' },
                 ]
               : [
                   { url: resolveProviderModelsUrl(ep, resolvedProtocol), proto: resolvedProtocol },
-                  ...(ep.includes(':11434')
+                  ...(ep.includes(':11434') && !isLmStudioTarget
                     ? [{ url: resolveProviderModelsUrl(ep, 'ollama'), proto: 'ollama' }]
                     : []),
                 ];
@@ -413,8 +434,21 @@ export default function SettingsScreen() {
                 errorMsg = `Local server returned HTTP ${directRes.status}`;
               }
             } catch {
-              // Fall through to /api/models
+              // Direct local browser fetch failed (server offline or CORS blocked)
             }
+          }
+
+          // When hosted on remote HTTPS (e.g. Netlify), never send private/localhost IPs to cloud /api/models
+          if (rawList.length === 0 && localGuidance.isRemoteHttpsOrigin) {
+            detectedLocalGuidance = localGuidance;
+            setModelsFetchStatus({
+              ok: false,
+              protocol: detectedProto,
+              wafChallenge: null,
+              localGuidance,
+              message: errorMsg ? `${localGuidance.headline} (${errorMsg})` : localGuidance.headline,
+            });
+            return;
           }
         }
 
@@ -478,7 +512,7 @@ export default function SettingsScreen() {
         setProviderModelsCache(prev => ({
           ...prev,
           [targetProviderId]: {
-            endpoint: ep,
+            endpoint: providerBaseUrl || ep,
             protocol: detectedProto,
             models: normalized,
           },
@@ -491,6 +525,7 @@ export default function SettingsScreen() {
             protocol: detectedProto,
             message: `Loaded ${normalized.length} live model${normalized.length === 1 ? '' : 's'} (${detectedProto})`,
             wafChallenge: null,
+            localGuidance: null,
           });
           if (targetProviderId === settings.selectedProvider) {
             const currentSelected = (settings.selectedModel || '').trim();
@@ -506,6 +541,9 @@ export default function SettingsScreen() {
             ok: false,
             protocol: detectedProto,
             wafChallenge: detectedWafChallenge,
+            localGuidance:
+              detectedLocalGuidance ||
+              (isLocal ? buildLocalEndpointGuidance(ep, { providerId: targetProviderId }) : null),
             message:
               errorMsg ||
               'No live models returned. Verify your API key/endpoint or enter a Model ID manually.',
@@ -544,6 +582,7 @@ export default function SettingsScreen() {
     const canFetchWithoutKey =
       provId === 'openrouter' ||
       provId === 'ollama' ||
+      provId === 'lmstudio' ||
       provConfig.authType === 'none' ||
       (provId === 'custom' && Boolean(settings.customEndpoint?.trim())) ||
       Boolean(provConfig.isCustom && provConfig.baseUrl && isLocalEndpointUrl(provConfig.baseUrl));
@@ -567,6 +606,7 @@ export default function SettingsScreen() {
     settings.selectedProvider,
     settings.customEndpoint,
     settings.customProtocol,
+    settings.localProviderUrls,
     effectiveProviders,
     currentKeyValue,
     refreshProviderModels,
@@ -686,6 +726,81 @@ export default function SettingsScreen() {
     }
   }, []);
 
+  const openSafeExternalUrl = useCallback((rawUrl?: string) => {
+    const clean = String(rawUrl || '').trim();
+    if (!/^https?:\/\//i.test(clean)) return;
+    Linking.openURL(clean).catch(() => {});
+  }, []);
+
+  const renderLocalGuidanceCard = useCallback(
+    (guidance: LocalEndpointGuidance) => (
+      <View
+        style={{
+          backgroundColor: IDE.bg,
+          borderWidth: 1,
+          borderColor: IDE.border,
+          borderRadius: 8,
+          padding: 10,
+          gap: 8,
+        }}
+      >
+        <Text style={{ fontSize: 11, color: IDE.text, lineHeight: 16 }}>
+          {guidance.explanation}
+        </Text>
+        <View style={{ gap: 6 }}>
+          {guidance.quickCommands.map((cmd) => (
+            <View
+              key={`${cmd.label}-${cmd.command}`}
+              style={{
+                backgroundColor: IDE.surface,
+                borderWidth: 1,
+                borderColor: IDE.border,
+                borderRadius: 7,
+                padding: 8,
+                gap: 4,
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <Text style={{ fontSize: 10, fontWeight: '800', color: IDE.primary, flex: 1 }}>
+                  {cmd.label}
+                </Text>
+                <TouchableOpacity
+                  onPress={() => handleCopyEndpoint(cmd.command)}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 4,
+                    paddingHorizontal: 8,
+                    paddingVertical: 4,
+                    borderRadius: 6,
+                    backgroundColor: IDE.primary + '20',
+                    borderWidth: 1,
+                    borderColor: IDE.primary + '60',
+                  }}
+                  activeOpacity={0.75}
+                >
+                  <Copy size={10} color={IDE.primary} />
+                  <Text style={{ fontSize: 10, fontWeight: '700', color: IDE.primary }}>Copy</Text>
+                </TouchableOpacity>
+              </View>
+              <Text
+                selectable
+                style={{
+                  fontSize: 11,
+                  fontFamily: 'monospace',
+                  color: '#FACC15',
+                }}
+              >
+                {cmd.command}
+              </Text>
+            </View>
+          ))}
+        </View>
+      </View>
+    ),
+    [handleCopyEndpoint],
+  );
+
   const needsApiKey = settings.selectedProvider !== 'rork';
 
   const configuredProviderCount = useMemo(() => {
@@ -694,7 +809,7 @@ export default function SettingsScreen() {
       if (p.id === 'rork') continue;
       if (p.id === 'custom') {
         if (settings.customEndpoint?.trim()) count++;
-      } else if (p.id === 'ollama') {
+      } else if (p.id === 'ollama' || p.id === 'lmstudio') {
         continue;
       } else if (p.isCustom && (p.authType === 'none' || Boolean(p.baseUrl))) {
         count++;
@@ -941,10 +1056,10 @@ export default function SettingsScreen() {
                         <CircleCheck size={12} color={IDE.accent} />
                         <Text style={styles.keyConfiguredText}>Configured</Text>
                       </View>
-                    ) : settings.selectedProvider === 'ollama' ? (
+                    ) : settings.selectedProvider === 'ollama' || settings.selectedProvider === 'lmstudio' ? (
                       <View style={styles.keyConfigured}>
                         <CircleCheck size={12} color={IDE.accent} />
-                        <Text style={styles.keyConfiguredText}>Local (Key Optional)</Text>
+                        <Text style={styles.keyConfiguredText}>Local Provider (Key Optional)</Text>
                       </View>
                     ) : (
                       <View style={styles.keyMissing}>
@@ -981,14 +1096,99 @@ export default function SettingsScreen() {
                       {activeProviderConfig.docsUrl && (
                         <TouchableOpacity
                           style={styles.getKeyBtn}
-                          onPress={() => Linking.openURL(activeProviderConfig.docsUrl!)}
+                          onPress={() => openSafeExternalUrl(activeProviderConfig.docsUrl)}
                           activeOpacity={0.7}
                         >
                           <ExternalLink size={11} color={IDE.primary} />
-                          <Text style={styles.getKeyBtnText}>Get Key</Text>
+                          <Text style={styles.getKeyBtnText}>
+                            {settings.selectedProvider === 'lmstudio' || settings.selectedProvider === 'ollama'
+                              ? 'Docs'
+                              : 'Get Key'}
+                          </Text>
                         </TouchableOpacity>
                       )}
                     </View>
+                  </View>
+                </View>
+              )}
+
+              {(settings.selectedProvider === 'lmstudio' || settings.selectedProvider === 'ollama') && (
+                <View style={styles.customSection}>
+                  <Text style={styles.fieldLabel}>
+                    Local / HTTPS Tunnel Endpoint URL ({settings.selectedProvider === 'lmstudio' ? 'LM Studio' : 'Ollama'})
+                  </Text>
+                  <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', marginBottom: 8 }}>
+                    <TextInput
+                      style={[styles.inputField, { flex: 1 }]}
+                      value={
+                        settings.localProviderUrls?.[settings.selectedProvider] ??
+                        (settings.selectedProvider === 'lmstudio'
+                          ? 'http://localhost:1234/v1'
+                          : 'http://localhost:11434')
+                      }
+                      onChangeText={(v) => {
+                        const nextMap = {
+                          ...(settings.localProviderUrls || {}),
+                          [settings.selectedProvider]: v,
+                        };
+                        updateSettings({ localProviderUrls: nextMap });
+                      }}
+                      placeholder={
+                        settings.selectedProvider === 'lmstudio'
+                          ? 'http://localhost:1234/v1 or https://xxx.trycloudflare.com/v1'
+                          : 'http://localhost:11434 or https://xxx.trycloudflare.com'
+                      }
+                      placeholderTextColor={IDE.muted}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                    />
+                    <TouchableOpacity
+                      onPress={() => {
+                        const defaultUrl =
+                          settings.selectedProvider === 'lmstudio'
+                            ? 'http://localhost:1234/v1'
+                            : 'http://localhost:11434';
+                        const nextMap = { ...(settings.localProviderUrls || {}) };
+                        delete nextMap[settings.selectedProvider];
+                        updateSettings({ localProviderUrls: nextMap });
+                        refreshProviderModels(settings.selectedProvider, defaultUrl);
+                      }}
+                      style={{
+                        paddingHorizontal: 9,
+                        paddingVertical: 10,
+                        borderRadius: 8,
+                        borderWidth: 1,
+                        borderColor: IDE.border,
+                        backgroundColor: IDE.bg,
+                      }}
+                      activeOpacity={0.75}
+                    >
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: IDE.muted }}>Reset</Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  <View
+                    style={{
+                      backgroundColor: IDE.bg,
+                      borderWidth: 1,
+                      borderColor: IDE.border,
+                      borderRadius: 8,
+                      paddingHorizontal: 10,
+                      paddingVertical: 8,
+                      gap: 3,
+                    }}
+                  >
+                    <Text style={{ fontSize: 10, color: IDE.muted, fontFamily: 'monospace' }} numberOfLines={1}>
+                      Chat: POST {resolveProviderChatUrl(activeEndpointForProvider, activeProtocolForProvider, settings.selectedModel)}
+                    </Text>
+                    <Text style={{ fontSize: 10, color: IDE.muted, fontFamily: 'monospace' }} numberOfLines={1}>
+                      Models: GET {resolveProviderModelsUrl(activeEndpointForProvider, activeProtocolForProvider)}
+                    </Text>
+                    <Text style={{ fontSize: 10, color: IDE.accent }}>
+                      {isLocalEndpointUrl(activeEndpointForProvider)
+                        ? 'Mode: Direct Localhost Browser Fetch (Enable CORS in server or use HTTPS tunnel on Netlify)'
+                        : 'Mode: HTTPS Tunnel / Public URL (Works from Netlify on any device via CORS-safe proxy)'}
+                    </Text>
                   </View>
                 </View>
               )}
@@ -1017,6 +1217,8 @@ export default function SettingsScreen() {
                     {modelsFetchStatus.ok ? '✓ ' : '⚠ '}
                     {modelsFetchStatus.message}
                   </Text>
+                  {modelsFetchStatus.localGuidance &&
+                    renderLocalGuidanceCard(modelsFetchStatus.localGuidance)}
                   {Boolean(modelsFetchStatus.wafChallenge?.isWafChallenge) && (
                     <TouchableOpacity
                       onPress={() => setPendingModelsWafChallenge(modelsFetchStatus.wafChallenge || null)}
@@ -1251,6 +1453,8 @@ export default function SettingsScreen() {
                         {modelsFetchStatus.ok ? '✓ ' : '⚠ '}
                         {modelsFetchStatus.message}
                       </Text>
+                      {modelsFetchStatus.localGuidance &&
+                        renderLocalGuidanceCard(modelsFetchStatus.localGuidance)}
                       {Boolean(modelsFetchStatus.wafChallenge?.isWafChallenge) && (
                         <TouchableOpacity
                           onPress={() => setPendingModelsWafChallenge(modelsFetchStatus.wafChallenge || null)}
@@ -1508,7 +1712,7 @@ export default function SettingsScreen() {
                           {p.docsUrl && (
                             <TouchableOpacity
                               style={styles.providerInfoEndpoint}
-                              onPress={() => Linking.openURL(p.docsUrl!)}
+                              onPress={() => openSafeExternalUrl(p.docsUrl)}
                               activeOpacity={0.7}
                             >
                               <ExternalLink size={10} color={IDE.primary} />
@@ -1779,7 +1983,12 @@ export default function SettingsScreen() {
             </Text>
 
             {effectiveProviders.filter(
-              p => p.id !== 'rork' && p.id !== 'custom' && p.id !== 'ollama' && p.id !== settings.selectedProvider,
+              p =>
+                p.id !== 'rork' &&
+                p.id !== 'custom' &&
+                p.id !== 'ollama' &&
+                p.id !== 'lmstudio' &&
+                p.id !== settings.selectedProvider,
             ).map(p => {
               const keyValue = getProviderApiKey(settings, p.id);
               return (
@@ -1819,7 +2028,7 @@ export default function SettingsScreen() {
                   {p.docsUrl && !keyValue && (
                     <TouchableOpacity
                       style={styles.getKeyLinkSm}
-                      onPress={() => Linking.openURL(p.docsUrl!)}
+                      onPress={() => openSafeExternalUrl(p.docsUrl)}
                       activeOpacity={0.7}
                     >
                       <ExternalLink size={10} color={IDE.primary} />

@@ -174,6 +174,7 @@ export interface AppSettings {
   customProviders?: DynamicProviderProfile[];
   disabledBuiltInProviderIds?: string[];
   providerKeys?: Record<string, string>;
+  localProviderUrls?: Record<string, string>;
   selectedProvider: string;
   selectedModel: string;
   fontSize: number;
@@ -290,6 +291,7 @@ export type AIProviderType =
   | 'zhipu'
   | 'moonshot'
   | 'siliconflow'
+  | 'lmstudio'
   | 'ollama'
   | 'custom';
 
@@ -674,14 +676,34 @@ export const AI_PROVIDERS: AIProviderConfig[] = [
     ],
   },
   {
+    id: 'lmstudio',
+    name: 'LM Studio (Local Provider)',
+    protocol: 'openai-chat',
+    baseUrl: 'http://localhost:1234/v1',
+    modelsUrl: 'http://localhost:1234/v1/models',
+    docsUrl: 'https://lmstudio.ai/docs/app/api',
+    pricing: 'Local & Free',
+    description: 'Local LM Studio OpenAI-compatible server (:1234). Supports direct localhost with CORS or an HTTPS tunnel (Cloudflare / Tailscale) on Netlify.',
+    keyPlaceholder: 'Optional (blank for local LM Studio)',
+    preferProxyOnWeb: false,
+    supportsModelDiscovery: true,
+    free: true,
+    models: [
+      { id: 'lmstudio-local', name: 'Active LM Studio Model (lmstudio-local)' },
+      { id: 'qwen2.5-coder-7b-instruct', name: 'Qwen 2.5 Coder 7B (qwen2.5-coder-7b-instruct)' },
+      { id: 'deepseek-r1-distill-qwen-7b', name: 'DeepSeek R1 Distill Qwen 7B (deepseek-r1-distill-qwen-7b)' },
+      { id: 'llama-3.2-3b-instruct', name: 'Llama 3.2 3B Instruct (llama-3.2-3b-instruct)' },
+    ],
+  },
+  {
     id: 'ollama',
-    name: 'Ollama (Local / Native)',
+    name: 'Ollama (Local Provider)',
     protocol: 'ollama',
     baseUrl: 'http://localhost:11434',
     modelsUrl: 'http://localhost:11434/api/tags',
     docsUrl: 'https://ollama.com/download',
     pricing: 'Local & Free',
-    description: 'Native Ollama protocol (/api/chat & /api/tags) with automatic /v1 fallback.',
+    description: 'Local Ollama server (:11434) with native /api/chat & /api/tags plus /v1 fallback. Supports direct localhost with CORS or an HTTPS tunnel on Netlify.',
     keyPlaceholder: 'Optional (blank for local Ollama)',
     preferProxyOnWeb: false,
     supportsModelDiscovery: true,
@@ -945,6 +967,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   customKey: '',
   customProtocol: 'auto',
   providerKeys: {},
+  localProviderUrls: {},
   selectedProvider: 'rork',
   selectedModel: 'rork-default',
   fontSize: 14,

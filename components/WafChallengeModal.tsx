@@ -593,8 +593,8 @@ export default function WafChallengeModal({
   };
 
   const handleOpenVerificationPage = () => {
-    if (!verificationUrl) return;
-    Linking.openURL(verificationUrl).catch(() => {
+    if (!verificationUrl || !/^https?:\/\//i.test(verificationUrl.trim())) return;
+    Linking.openURL(verificationUrl.trim()).catch(() => {
       setStatusError('Could not open browser tab automatically. Copy the URL and open it directly.');
     });
   };

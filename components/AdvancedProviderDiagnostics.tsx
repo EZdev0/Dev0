@@ -57,6 +57,7 @@ import {
 } from '@/utils/provider-registry';
 import { isChatCompletionsDisabledError } from '@/utils/ai-service';
 import {
+  buildLocalEndpointGuidance,
   detectEndpointProtocol,
   isLocalEndpointUrl,
   ResolvedProtocolType,
@@ -423,6 +424,27 @@ export default function AdvancedProviderDiagnostics({
             }
           }
 
+          if (isLocal) {
+            const localGuide = buildLocalEndpointGuidance(directUrl, {
+              providerId: settings.selectedProvider,
+            });
+            if (localGuide.isMixedContentBlocked) {
+              setChatTestResult({
+                ok: false,
+                status: 0,
+                latencyMs: Date.now() - started,
+                resolvedUrl: directUrl,
+                protocol: protocolToSend,
+                authHeaderUsed,
+                transport: 'Blocked by Browser Mixed Content (HTTPS -> HTTP LAN)',
+                extractedReply: '',
+                rawPreview: localGuide.headline,
+                hint: `${localGuide.explanation}${localGuide.quickCommands[0] ? ` Quick command: ${localGuide.quickCommands[0].command}` : ''}`,
+              });
+              return;
+            }
+          }
+
           try {
             const res = await fetch(directUrl, {
               method: 'POST',
@@ -484,6 +506,9 @@ export default function AdvancedProviderDiagnostics({
               directErr?.message || 'Direct browser fetch blocked by CORS or network error',
               apiKey,
             );
+            const localGuide = isLocal
+              ? buildLocalEndpointGuidance(directUrl, { providerId: settings.selectedProvider })
+              : null;
             setChatTestResult({
               ok: false,
               status: 0,
@@ -494,8 +519,8 @@ export default function AdvancedProviderDiagnostics({
               transport: isLocal ? 'Direct Localhost Fetch' : 'Direct Browser Fetch (Your IP)',
               extractedReply: '',
               rawPreview: msg,
-              hint: isLocal
-                ? 'Could not reach local LLM server. Ensure Ollama/LM Studio is running and CORS is enabled.'
+              hint: localGuide
+                ? `${localGuide.headline} — ${localGuide.explanation}${localGuide.quickCommands[0] ? ` Command: ${localGuide.quickCommands[0].command}` : ''}`
                 : 'Direct Browser Fetch was blocked by browser CORS (the provider does not send Access-Control-Allow-Origin) AND its firewall blocked the cloud proxy IP. Use a provider that supports standard API calls without browser Captcha walls.',
             });
           }

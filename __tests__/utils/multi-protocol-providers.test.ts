@@ -8,6 +8,7 @@ import {
   buildProviderKeyUpdate,
 } from '../../types';
 import {
+  buildLocalEndpointGuidance,
   detectEndpointProtocol,
   resolveProviderChatUrl,
   resolveProviderModelsUrl,
@@ -56,7 +57,7 @@ import { POST as openaiProxyPOST } from '../../app/api/openai-proxy+api';
 
 const ROOT = path.resolve(__dirname, '../..');
 
-describe('Multi-Protocol AI Architecture & All 21 Providers', () => {
+describe('Multi-Protocol AI Architecture & All 22 Providers', () => {
   describe('Provider Catalog & Backwards-Compatible API Key Resolution', () => {
     const expectedProviders: AIProviderType[] = [
       'rork',
@@ -78,16 +79,21 @@ describe('Multi-Protocol AI Architecture & All 21 Providers', () => {
       'perplexity',
       'zhipu',
       'moonshot',
+      'lmstudio',
       'ollama',
       'custom',
     ];
 
-    it('includes all 21 providers with valid protocol, models, and clean URLs', () => {
-      expect(AI_PROVIDERS.length).toBe(21);
+    it('includes all 22 providers with valid protocol, models, and clean URLs', () => {
+      expect(AI_PROVIDERS.length).toBe(22);
       const ids = AI_PROVIDERS.map(p => p.id);
       for (const expectedId of expectedProviders) {
         expect(ids).toContain(expectedId);
       }
+      const lmStudioProv = AI_PROVIDERS.find(p => p.id === 'lmstudio');
+      const ollamaProv = AI_PROVIDERS.find(p => p.id === 'ollama');
+      expect(lmStudioProv?.name).toBe('LM Studio (Local Provider)');
+      expect(ollamaProv?.name).toBe('Ollama (Local Provider)');
 
       for (const prov of AI_PROVIDERS) {
         expect(prov.name.length).toBeGreaterThan(0);
@@ -213,10 +219,65 @@ describe('Multi-Protocol AI Architecture & All 21 Providers', () => {
       expect(resolveProviderChatUrl('https://api.cohere.com/v2/chat', 'cohere')).toBe('https://api.cohere.com/v2/chat');
       expect(resolveProviderModelsUrl('https://api.cohere.com', 'cohere')).toBe('https://api.cohere.com/v1/models');
 
-      // Ollama Native
+      // Ollama Native & clean fallback from /api/tags -> /v1/models (never /api/tags/v1/models)
       expect(resolveProviderChatUrl('http://localhost:11434', 'ollama')).toBe('http://localhost:11434/api/chat');
       expect(resolveProviderChatUrl('http://localhost:11434/v1', 'ollama')).toBe('http://localhost:11434/api/chat');
       expect(resolveProviderModelsUrl('http://localhost:11434', 'ollama')).toBe('http://localhost:11434/api/tags');
+      expect(resolveProviderModelsUrl('http://localhost:11434/api/tags', 'openai-chat')).toBe(
+        'http://localhost:11434/v1/models',
+      );
+      expect(resolveProviderChatUrl('http://localhost:11434/api/tags', 'openai-chat')).toBe(
+        'http://localhost:11434/v1/chat/completions',
+      );
+
+      // LM Studio on port 1234 must always detect as openai-chat (never ollama)
+      expect(detectEndpointProtocol('http://192.168.178.61:1234')).toBe('openai-chat');
+      expect(detectEndpointProtocol('http://localhost:1234/v1')).toBe('openai-chat');
+      expect(resolveProviderModelsUrl('http://192.168.178.61:1234', 'openai-chat')).toBe(
+        'http://192.168.178.61:1234/v1/models',
+      );
+    });
+
+    it('builds exact Netlify HTTPS Mixed-Content / CORS / Tunnel guidance and applies localProviderUrls overrides', () => {
+      // 1. HTTPS Netlify -> HTTP LAN IP (e.g. LM Studio on 192.168.178.61:1234)
+      const lanGuide = buildLocalEndpointGuidance('http://192.168.178.61:1234/v1', {
+        pageOrigin: 'https://ezdev-dev0.netlify.app',
+        providerId: 'lmstudio',
+      });
+      expect(lanGuide.isMixedContentBlocked).toBe(true);
+      expect(lanGuide.isLanIp).toBe(true);
+      expect(lanGuide.isRemoteHttpsOrigin).toBe(true);
+      expect(lanGuide.quickCommands.some(c => c.command.includes('cloudflared tunnel --url http://192.168.178.61:1234'))).toBe(true);
+      expect(lanGuide.quickCommands.some(c => c.command.includes('tailscale funnel'))).toBe(true);
+
+      // 2. HTTPS Netlify -> localhost LM Studio
+      const lmLocalGuide = buildLocalEndpointGuidance('http://localhost:1234/v1', {
+        pageOrigin: 'https://ezdev-dev0.netlify.app',
+        providerId: 'lmstudio',
+      });
+      expect(lmLocalGuide.isMixedContentBlocked).toBe(false);
+      expect(lmLocalGuide.isLoopback).toBe(true);
+      expect(lmLocalGuide.quickCommands.some(c => c.command.includes('lms server start --cors'))).toBe(true);
+
+      // 3. HTTPS Netlify -> localhost Ollama
+      const ollamaGuide = buildLocalEndpointGuidance('http://localhost:11434', {
+        pageOrigin: 'https://ezdev-dev0.netlify.app',
+        providerId: 'ollama',
+      });
+      expect(ollamaGuide.isMixedContentBlocked).toBe(false);
+      expect(ollamaGuide.quickCommands.some(c => c.command.includes('OLLAMA_ORIGINS="*" ollama serve'))).toBe(true);
+
+      // 4. Local provider URL override to Cloudflare HTTPS tunnel automatically enables CORS-safe proxy
+      const overridden = getEffectiveProviders({
+        ...DEFAULT_SETTINGS,
+        localProviderUrls: {
+          lmstudio: 'https://demo-tunnel.trycloudflare.com/v1',
+        },
+      });
+      const lmProf = overridden.find(p => p.id === 'lmstudio');
+      expect(lmProf?.baseUrl).toBe('https://demo-tunnel.trycloudflare.com/v1');
+      expect(lmProf?.modelsUrl).toBe('https://demo-tunnel.trycloudflare.com/v1/models');
+      expect(lmProf?.preferProxyOnWeb).toBe(true);
     });
   });
 
