@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [ "main" ]
 
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -18,6 +22,9 @@ jobs:
           node-version: '20.x'
       - name: Install dependencies
         run: npm install --legacy-peer-deps && node scripts/patch-modules.js
-      - name: Run lint & tests
-        run: npm run typecheck && npm test
-        continue-on-error: true
+      # Audit v3: no continue-on-error. A failing typecheck or test must fail the PR,
+      # otherwise the green check mark is meaningless.
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit & integration tests
+        run: npm test
