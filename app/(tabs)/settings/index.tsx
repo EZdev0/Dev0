@@ -1,7 +1,7 @@
 import React, { useState, useCallback, useMemo, useEffect } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  TextInput, Switch, Linking,
+  TextInput, Switch, Linking, Modal,
 } from 'react-native';
 import {
   Key, Eye, EyeOff, ChevronDown, ChevronUp, ExternalLink,
@@ -11,9 +11,20 @@ import {
   Heart, LayoutDashboard } from 'lucide-react-native';
 import * as Clipboard from 'expo-clipboard';
 import { useRouter } from 'expo-router';
+import Head from 'expo-router/head';
 import { IDE } from '@/constants/colors';
+import {
+  PRODUCT_NAME,
+  APP_VERSION_LABEL,
+  FREE_PROVIDER_LABEL,
+  getModelDisplayName,
+  providerSupportsReasoningEffort,
+  resolveAiAccessStatus,
+} from '@/constants/branding';
+import { maskKeyLast4 } from '@/utils/context-security';
 import { useApp } from '@/providers/AppProvider';
 import SponsorBanner from '@/components/SponsorBanner';
+import LegalFooterLinks from '@/components/LegalFooterLinks';
 import AdvancedProviderDiagnostics, {
   ModelDiscoveryDiagnostics,
 } from '@/components/AdvancedProviderDiagnostics';
@@ -96,6 +107,13 @@ export default function SettingsScreen() {
   const [showModelPicker, setShowModelPicker] = useState<boolean>(false);
   const [modelSearchQuery, setModelSearchQuery] = useState<string>('');
   const [activeSection, setActiveSection] = useState<'main' | 'beta'>('main');
+  const [settingsViewMode, setSettingsViewMode] = useState<'simple' | 'advanced'>('simple');
+  const [settingsCategory, setSettingsCategory] = useState<
+    'all' | 'ai' | 'providers' | 'agent' | 'editor' | 'advanced' | 'about'
+  >('all');
+  const [providerPickerTab, setProviderPickerTab] = useState<'free' | 'own'>('free');
+  const [showPoolDiagnostics, setShowPoolDiagnostics] = useState<boolean>(false);
+  const [showAutonomousConfirmModal, setShowAutonomousConfirmModal] = useState<boolean>(false);
   const [expandedProviderInfo, setExpandedProviderInfo] = useState<string | null>(null);
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
   const [showDynamicProviderModal, setShowDynamicProviderModal] = useState<boolean>(false);
@@ -822,8 +840,76 @@ export default function SettingsScreen() {
     return count;
   }, [effectiveProviders, settings]);
 
+  const aiAccessStatus = useMemo(() => {
+    const isLocal =
+      settings.selectedProvider === 'lmstudio' ||
+      settings.selectedProvider === 'ollama' ||
+      Boolean(currentProvider?.baseUrl && isLocalEndpointUrl(currentProvider.baseUrl));
+    const hasPersonalKey = Boolean(currentKeyValue && currentKeyValue.trim().length > 0);
+    const hasCustomKeyOrLocalReady =
+      isLocal || hasPersonalKey || Boolean(settings.selectedProvider === 'custom' && settings.customEndpoint?.trim());
+    const providerUnavailable = settings.selectedProvider !== 'rork' && !hasCustomKeyOrLocalReady;
+
+    return resolveAiAccessStatus({
+      isLoading: false,
+      selectedProvider: settings.selectedProvider,
+      providerDisplayName: currentProvider?.name,
+      hasCustomKeyOrLocalReady,
+      isAuthenticated: Boolean(freePoolState.isAuthenticatedGoogle),
+      providerUnavailable,
+    });
+  }, [
+    settings.selectedProvider,
+    settings.customEndpoint,
+    currentProvider,
+    currentKeyValue,
+    freePoolState.isAuthenticatedGoogle,
+  ]);
+
+  const supportsReasoningEffort = useMemo(
+    () => providerSupportsReasoningEffort(settings.selectedProvider),
+    [settings.selectedProvider],
+  );
+
+  const showSectionAi =
+    activeSection === 'main' && (settingsCategory === 'all' || settingsCategory === 'ai');
+  const showSectionProviders =
+    activeSection === 'main' &&
+    (settingsCategory === 'providers' ||
+      (settingsCategory === 'all' && settingsViewMode === 'advanced'));
+  const showSectionAgent =
+    activeSection === 'main' && (settingsCategory === 'all' || settingsCategory === 'agent');
+  const showSectionEditor =
+    activeSection === 'main' && (settingsCategory === 'all' || settingsCategory === 'editor');
+  const showSectionAbout =
+    activeSection === 'main' && (settingsCategory === 'all' || settingsCategory === 'about');
+
+  const tabFilteredProviders = useMemo(() => {
+    if (providerSearchQuery.trim()) return filteredProviders;
+    if (providerPickerTab === 'free') {
+      return filteredProviders.filter((p) => Boolean(p.free));
+    }
+    return filteredProviders.filter((p) => !p.free);
+  }, [filteredProviders, providerPickerTab, providerSearchQuery]);
+
+  const statusAccentColor =
+    aiAccessStatus.tone === 'ok'
+      ? IDE.accent
+      : aiAccessStatus.tone === 'warning'
+        ? IDE.warning
+        : aiAccessStatus.tone === 'error'
+          ? IDE.danger
+          : IDE.primary;
+
   return (
     <View style={{ flex: 1, backgroundColor: IDE.bg }}>
+      <Head>
+        <title>Settings · {PRODUCT_NAME}</title>
+        <meta
+          name="description"
+          content="Configure AI providers, local LM Studio and Ollama connections, Agent Behaviour, and Editor preferences in EZdev."
+        />
+      </Head>
       {copyFeedback ? (
         <View
           style={{
@@ -853,45 +939,169 @@ export default function SettingsScreen() {
         keyboardDismissMode="interactive"
         showsVerticalScrollIndicator={false}
       >
-      <SponsorBanner style={{ marginBottom: 14 }} />
-      <View style={styles.sectionTabs}>
-        <TouchableOpacity
-          style={[styles.sectionTab, activeSection === 'main' && styles.sectionTabActive]}
-          onPress={() => setActiveSection('main')}
-          activeOpacity={0.7}
+      {/* Simple vs Advanced View Mode Switch */}
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 10,
+          marginBottom: 12,
+        }}
+      >
+        <View style={{ flex: 1, minWidth: 150 }}>
+          <Text style={{ fontSize: 17, fontWeight: '800', color: IDE.text }}>Settings</Text>
+          <Text style={{ fontSize: 12, color: IDE.muted, marginTop: 2 }}>
+            {settingsViewMode === 'simple'
+              ? 'Essential workspace & AI controls'
+              : 'All providers, protocols, and beta tools'}
+          </Text>
+        </View>
+        <View
+          style={{
+            flexDirection: 'row',
+            backgroundColor: IDE.surface,
+            borderWidth: 1,
+            borderColor: IDE.border,
+            borderRadius: 10,
+            padding: 3,
+            gap: 4,
+          }}
         >
-          <Text style={[styles.sectionTabText, activeSection === 'main' && styles.sectionTabTextActive]}>Settings</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.sectionTab, activeSection === 'beta' && styles.sectionTabActive]}
-          onPress={() => setActiveSection('beta')}
-          activeOpacity={0.7}
-        >
-          <FlaskConical size={13} color={activeSection === 'beta' ? IDE.warning : IDE.muted} />
-          <Text style={[styles.sectionTabText, activeSection === 'beta' && styles.sectionTabTextBeta]}>Beta</Text>
-        </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => {
+              setSettingsViewMode('simple');
+              if (activeSection === 'beta' || settingsCategory === 'advanced') {
+                setActiveSection('main');
+                setSettingsCategory('all');
+              }
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Simple settings view"
+            style={{
+              minHeight: 36,
+              paddingHorizontal: 12,
+              borderRadius: 7,
+              justifyContent: 'center',
+              alignItems: 'center',
+              backgroundColor: settingsViewMode === 'simple' ? IDE.primary : 'transparent',
+            }}
+            activeOpacity={0.8}
+          >
+            <Text
+              style={{
+                fontSize: 12,
+                fontWeight: '700',
+                color: settingsViewMode === 'simple' ? '#FFFFFF' : IDE.textSecondary,
+              }}
+            >
+              Simple
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setSettingsViewMode('advanced')}
+            accessibilityRole="button"
+            accessibilityLabel="Advanced settings view"
+            style={{
+              minHeight: 36,
+              paddingHorizontal: 12,
+              borderRadius: 7,
+              justifyContent: 'center',
+              alignItems: 'center',
+              backgroundColor: settingsViewMode === 'advanced' ? IDE.primary : 'transparent',
+            }}
+            activeOpacity={0.8}
+          >
+            <Text
+              style={{
+                fontSize: 12,
+                fontWeight: '700',
+                color: settingsViewMode === 'advanced' ? '#FFFFFF' : IDE.textSecondary,
+              }}
+            >
+              Advanced
+            </Text>
+          </TouchableOpacity>
+        </View>
       </View>
+
+      {/* Single-line Horizontal Category Tabs (zero horizontal page overflow on 320px) */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={{ marginBottom: 16 }}
+        contentContainerStyle={{ gap: 8, paddingVertical: 2 }}
+      >
+        {(
+          [
+            { id: 'all', label: 'General', mode: 'main' as const },
+            { id: 'ai', label: 'AI', mode: 'main' as const },
+            { id: 'providers', label: 'API Providers', mode: 'main' as const },
+            { id: 'agent', label: 'Agent Behaviour', mode: 'main' as const },
+            { id: 'editor', label: 'Editor', mode: 'main' as const },
+            { id: 'advanced', label: 'Advanced', mode: 'beta' as const },
+            { id: 'about', label: 'About & Support', mode: 'main' as const },
+          ] as const
+        ).map((tab) => {
+          const isActive =
+            tab.mode === 'beta'
+              ? activeSection === 'beta'
+              : activeSection === 'main' && settingsCategory === tab.id;
+          return (
+            <TouchableOpacity
+              key={tab.id}
+              style={[styles.sectionTab, isActive && styles.sectionTabActive, { minHeight: 40 }]}
+              onPress={() => {
+                if (tab.mode === 'beta') {
+                  setSettingsViewMode('advanced');
+                  setActiveSection('beta');
+                  setSettingsCategory('advanced');
+                } else {
+                  setActiveSection('main');
+                  setSettingsCategory(tab.id);
+                }
+              }}
+              accessibilityRole="tab"
+              accessibilityLabel={tab.label}
+              activeOpacity={0.75}
+            >
+              {tab.id === 'advanced' && (
+                <FlaskConical size={13} color={isActive ? IDE.warning : IDE.muted} />
+              )}
+              <Text
+                style={[
+                  styles.sectionTabText,
+                  isActive && (tab.id === 'advanced' ? styles.sectionTabTextBeta : styles.sectionTabTextActive),
+                ]}
+              >
+                {tab.label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </ScrollView>
 
       {activeSection === 'main' ? (
         <>
+          {showSectionAi && (
           <View style={styles.section}>
             <View style={styles.sectionHeader}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>AI PROVIDER</Text>
-                <View style={styles.providerCountBadge}>
-                  <Text style={styles.providerCountText}>{configuredProviderCount} active</Text>
-                </View>
+                <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>AI ACCESS &amp; PROVIDER</Text>
               </View>
               <TouchableOpacity
                 onPress={() => {
                   setEditingProviderProfile(null);
                   setShowDynamicProviderModal(true);
                 }}
+                accessibilityRole="button"
+                accessibilityLabel="Add or import custom AI provider"
                 style={{
                   flexDirection: 'row',
                   alignItems: 'center',
                   gap: 5,
-                  minHeight: 36,
+                  minHeight: 40,
                   paddingHorizontal: 10,
                   paddingVertical: 6,
                   borderRadius: 8,
@@ -908,70 +1118,113 @@ export default function SettingsScreen() {
               </TouchableOpacity>
             </View>
 
-            {/* "AI for Free" Shared Key Pool & Quota Floating Window Trigger */}
-            <TouchableOpacity
+            {/* Canonical 8-State AI Access Card (eliminates contradictory status counters) */}
+            <View
               style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                backgroundColor: IDE.accent + '14',
+                backgroundColor: IDE.surface,
                 borderWidth: 1,
-                borderColor: IDE.accent + '45',
+                borderColor: statusAccentColor + '55',
                 borderRadius: 12,
                 padding: 14,
                 marginBottom: 12,
-                gap: 12,
+                gap: 10,
               }}
-              onPress={() => setShowFreePoolModal(true)}
-              activeOpacity={0.75}
             >
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10 }}>
                 <View
                   style={{
                     width: 38,
                     height: 38,
                     borderRadius: 10,
-                    backgroundColor: IDE.accent,
+                    backgroundColor: statusAccentColor + '22',
+                    borderWidth: 1,
+                    borderColor: statusAccentColor + '50',
                     alignItems: 'center',
                     justifyContent: 'center',
                   }}
                 >
-                  <Sparkles size={18} color="#000" />
+                  <Sparkles size={18} color={statusAccentColor} />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <Text style={{ fontSize: 14, fontWeight: '800', color: IDE.text }}>
-                      AI for Free • Shared Key Pool
-                    </Text>
-                    <View
-                      style={{
-                        backgroundColor: IDE.accent + '28',
-                        paddingHorizontal: 6,
-                        paddingVertical: 2,
-                        borderRadius: 5,
-                      }}
-                    >
-                      <Text style={{ fontSize: 9, fontWeight: '800', color: IDE.accent }}>
-                        RECOMMENDED
-                      </Text>
-                    </View>
-                  </View>
-                  <Text style={{ fontSize: 11, color: IDE.textSecondary, marginTop: 2 }}>
-                    {freePoolState.sharedKeys.length} masked pool keys • {freePoolState.sessionTokens.total.toLocaleString()} tokens tracked • User & Admin Quotas
+                  <Text style={{ fontSize: 14, fontWeight: '800', color: IDE.text }}>
+                    {aiAccessStatus.headline}
+                  </Text>
+                  <Text style={{ fontSize: 12, color: IDE.textSecondary, marginTop: 3, lineHeight: 17 }}>
+                    {aiAccessStatus.explanation}
                   </Text>
                 </View>
               </View>
-              <View
-                style={{
-                  backgroundColor: IDE.accent,
-                  paddingHorizontal: 12,
-                  paddingVertical: 8,
-                  borderRadius: 8,
-                }}
-              >
-                <Text style={{ fontSize: 12, fontWeight: '800', color: '#000' }}>AI for Free</Text>
+
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                <TouchableOpacity
+                  onPress={() => setShowFreePoolModal(true)}
+                  accessibilityRole="button"
+                  accessibilityLabel={aiAccessStatus.ctaLabel}
+                  style={{
+                    minHeight: 40,
+                    paddingHorizontal: 14,
+                    paddingVertical: 8,
+                    borderRadius: 8,
+                    backgroundColor: IDE.primary,
+                    justifyContent: 'center',
+                    alignItems: 'center',
+                  }}
+                  activeOpacity={0.8}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>
+                    {aiAccessStatus.ctaLabel}
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  onPress={() => setShowPoolDiagnostics((prev) => !prev)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Toggle advanced pool diagnostics"
+                  style={{
+                    minHeight: 40,
+                    paddingHorizontal: 10,
+                    paddingVertical: 8,
+                    borderRadius: 8,
+                    backgroundColor: IDE.bg,
+                    borderWidth: 1,
+                    borderColor: IDE.border,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 5,
+                  }}
+                  activeOpacity={0.75}
+                >
+                  <Text style={{ fontSize: 11, fontWeight: '600', color: IDE.textSecondary }}>
+                    Advanced Diagnostics
+                  </Text>
+                  {showPoolDiagnostics ? (
+                    <ChevronUp size={13} color={IDE.muted} />
+                  ) : (
+                    <ChevronDown size={13} color={IDE.muted} />
+                  )}
+                </TouchableOpacity>
               </View>
-            </TouchableOpacity>
+
+              {showPoolDiagnostics && (
+                <View
+                  style={{
+                    backgroundColor: IDE.bg,
+                    borderWidth: 1,
+                    borderColor: IDE.border,
+                    borderRadius: 8,
+                    padding: 10,
+                    gap: 4,
+                  }}
+                >
+                  <Text style={{ fontSize: 11, color: IDE.textSecondary, fontFamily: 'monospace' }}>
+                    Access State: {aiAccessStatus.kind} · Configured Providers: {configuredProviderCount}
+                  </Text>
+                  <Text style={{ fontSize: 11, color: IDE.muted, fontFamily: 'monospace' }}>
+                    Shared Pool: {freePoolState.sharedKeys.length} masked pool keys · {freePoolState.sessionTokens.total.toLocaleString()} session tokens
+                  </Text>
+                </View>
+              )}
+            </View>
 
             <View style={styles.activeProviderCard}>
               <View style={styles.activeProviderTop}>
@@ -980,10 +1233,13 @@ export default function SettingsScreen() {
                 </View>
                 <View style={styles.activeProviderInfo}>
                   <View style={styles.providerNameRow}>
-                    <Text style={styles.activeProviderName}>{currentProvider?.name ?? 'Unknown'}</Text>
+                    <Text style={styles.activeProviderName}>{currentProvider?.name ?? FREE_PROVIDER_LABEL}</Text>
                   </View>
                   <Text style={styles.activeProviderModel}>
-                    {currentModel?.name ?? 'No Model'} ({currentModel?.id ?? settings.selectedModel})
+                    {getModelDisplayName(
+                      currentModel?.id ?? settings.selectedModel,
+                      currentModel?.name,
+                    )}
                   </Text>
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
                     {activeProviderConfig.pricing && (
@@ -999,20 +1255,22 @@ export default function SettingsScreen() {
                         </Text>
                       </View>
                     )}
-                    <View
-                      style={{
-                        paddingHorizontal: 7,
-                        paddingVertical: 2,
-                        borderRadius: 6,
-                        backgroundColor: IDE.primary + '1A',
-                        borderWidth: 1,
-                        borderColor: IDE.primary + '40',
-                      }}
-                    >
-                      <Text style={{ fontSize: 10, fontWeight: '700', color: IDE.primary }}>
-                        Protocol: {activeProtocolForProvider}
-                      </Text>
-                    </View>
+                    {settingsViewMode === 'advanced' && (
+                      <View
+                        style={{
+                          paddingHorizontal: 7,
+                          paddingVertical: 2,
+                          borderRadius: 6,
+                          backgroundColor: IDE.primary + '1A',
+                          borderWidth: 1,
+                          borderColor: IDE.primary + '40',
+                        }}
+                      >
+                        <Text style={{ fontSize: 10, fontWeight: '700', color: IDE.primary }}>
+                          Protocol: {activeProtocolForProvider}
+                        </Text>
+                      </View>
+                    )}
                   </View>
                 </View>
               </View>
@@ -1020,12 +1278,20 @@ export default function SettingsScreen() {
               {!needsApiKey && (
                 <View style={styles.freeNotice}>
                   <CircleCheck size={14} color={IDE.accent} />
-                  <Text style={styles.freeNoticeText}>Ready to use — no key needed</Text>
+                  <Text style={styles.freeNoticeText}>
+                    Built-in {FREE_PROVIDER_LABEL} — free within shared usage limits, no API key required.
+                  </Text>
                 </View>
               )}
 
               {needsApiKey && (
                 <View style={styles.keySection}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 }}>
+                    <Shield size={12} color={IDE.primary} />
+                    <Text style={{ fontSize: 11, color: IDE.textSecondary, flex: 1 }}>
+                      API keys are stored only in this browser and sent directly to the chosen provider.
+                    </Text>
+                  </View>
                   <View style={styles.keyInputRow}>
                     <Key size={14} color={IDE.muted} />
                     <TextInput
@@ -1043,6 +1309,8 @@ export default function SettingsScreen() {
                     <TouchableOpacity
                       onPress={() => toggleKeyVisibility(settings.selectedProvider)}
                       style={styles.eyeBtn}
+                      accessibilityRole="button"
+                      accessibilityLabel={showKeys[settings.selectedProvider] ? 'Hide API key' : 'Show API key'}
                       hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                     >
                       {showKeys[settings.selectedProvider] ? (
@@ -1054,9 +1322,39 @@ export default function SettingsScreen() {
                   </View>
                   <View style={styles.keyActions}>
                     {currentKeyValue ? (
-                      <View style={styles.keyConfigured}>
-                        <CircleCheck size={12} color={IDE.accent} />
-                        <Text style={styles.keyConfiguredText}>Configured</Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                        <View style={styles.keyConfigured}>
+                          <CircleCheck size={12} color={IDE.accent} />
+                          <Text style={styles.keyConfiguredText}>
+                            Saved ({maskKeyLast4(currentKeyValue)})
+                          </Text>
+                        </View>
+                        <TouchableOpacity
+                          onPress={() => {
+                            updateSettings(buildProviderKeyUpdate(settings, settings.selectedProvider, ''));
+                            setCopyFeedback('API key removed from this browser.');
+                            setTimeout(() => setCopyFeedback(null), 2400);
+                          }}
+                          accessibilityRole="button"
+                          accessibilityLabel="Remove saved API key"
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 4,
+                            minHeight: 34,
+                            paddingHorizontal: 8,
+                            borderRadius: 6,
+                            borderWidth: 1,
+                            borderColor: IDE.danger + '55',
+                            backgroundColor: IDE.danger + '14',
+                          }}
+                          activeOpacity={0.75}
+                        >
+                          <Trash2 size={11} color={IDE.danger} />
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: IDE.danger }}>
+                            Remove Key
+                          </Text>
+                        </TouchableOpacity>
                       </View>
                     ) : settings.selectedProvider === 'ollama' || settings.selectedProvider === 'lmstudio' ? (
                       <View style={styles.keyConfigured}>
@@ -1634,6 +1932,56 @@ export default function SettingsScreen() {
                     autoCapitalize="none"
                     autoCorrect={false}
                   />
+                  <View style={{ flexDirection: 'row', gap: 6, marginTop: 2 }}>
+                    <TouchableOpacity
+                      onPress={() => setProviderPickerTab('free')}
+                      style={{
+                        flex: 1,
+                        minHeight: 38,
+                        borderRadius: 8,
+                        borderWidth: 1,
+                        borderColor: providerPickerTab === 'free' ? IDE.accent : IDE.border,
+                        backgroundColor: providerPickerTab === 'free' ? IDE.accent + '1E' : IDE.surface,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                      activeOpacity={0.75}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          fontWeight: '700',
+                          color: providerPickerTab === 'free' ? IDE.accent : IDE.textSecondary,
+                        }}
+                      >
+                        Start Free (Free Tier)
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => setProviderPickerTab('own')}
+                      style={{
+                        flex: 1,
+                        minHeight: 38,
+                        borderRadius: 8,
+                        borderWidth: 1,
+                        borderColor: providerPickerTab === 'own' ? IDE.primary : IDE.border,
+                        backgroundColor: providerPickerTab === 'own' ? IDE.primary + '1E' : IDE.surface,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                      activeOpacity={0.75}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          fontWeight: '700',
+                          color: providerPickerTab === 'own' ? IDE.primary : IDE.textSecondary,
+                        }}
+                      >
+                        Own Key &amp; Local
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
                   <TouchableOpacity
                     onPress={() => {
                       setEditingProviderProfile(null);
@@ -1658,7 +2006,7 @@ export default function SettingsScreen() {
                     </Text>
                   </TouchableOpacity>
                 </View>
-                {filteredProviders.map(p => {
+                {tabFilteredProviders.map(p => {
                   const isActive = settings.selectedProvider === p.id;
                   const isExpanded = expandedProviderInfo === p.id;
                   const canEditOrDelete = p.id !== 'rork' && p.id !== 'custom';
@@ -1896,7 +2244,9 @@ export default function SettingsScreen() {
               </View>
             )}
           </View>
+          )}
 
+          {showSectionAi && (
           <View style={styles.section}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 }}>
               <Brain size={14} color={IDE.primary} />
@@ -1979,7 +2329,12 @@ export default function SettingsScreen() {
                   <Text style={{ fontSize: 11, fontWeight: '700', color: IDE.text }}>
                     Reasoning Effort (OpenAI o-series / GPT-5 / Claude / Gemini)
                   </Text>
-                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                  {!supportsReasoningEffort && (
+                    <Text style={{ fontSize: 11, color: IDE.muted, lineHeight: 16 }}>
+                      Not supported by {FREE_PROVIDER_LABEL} — select a reasoning-capable provider to configure effort.
+                    </Text>
+                  )}
+                  <View style={{ flexDirection: 'row', gap: 8, opacity: supportsReasoningEffort ? 1 : 0.45 }}>
                     {(
                       [
                         { id: 'auto', label: 'Auto' },
@@ -1992,14 +2347,15 @@ export default function SettingsScreen() {
                       return (
                         <TouchableOpacity
                           key={eff.id}
+                          disabled={!supportsReasoningEffort}
                           onPress={() => updateSettings({ reasoningEffort: eff.id })}
                           style={{
                             flex: 1,
                             minHeight: 44,
                             borderRadius: 8,
                             borderWidth: 1,
-                            borderColor: active ? IDE.accent : IDE.border,
-                            backgroundColor: active ? IDE.accent + '1A' : IDE.bg,
+                            borderColor: active && supportsReasoningEffort ? IDE.accent : IDE.border,
+                            backgroundColor: active && supportsReasoningEffort ? IDE.accent + '1A' : IDE.bg,
                             alignItems: 'center',
                             justifyContent: 'center',
                           }}
@@ -2009,7 +2365,7 @@ export default function SettingsScreen() {
                             style={{
                               fontSize: 11,
                               fontWeight: '700',
-                              color: active ? IDE.accent : IDE.text,
+                              color: active && supportsReasoningEffort ? IDE.accent : IDE.text,
                             }}
                           >
                             {eff.label}
@@ -2022,11 +2378,13 @@ export default function SettingsScreen() {
               )}
             </View>
           </View>
+          )}
 
+          {showSectionProviders && (
           <View style={styles.section}>
-            <Text style={styles.sectionTitle}>ADDITIONAL API KEYS</Text>
+            <Text style={styles.sectionTitle}>ADDITIONAL API KEYS (BACKUP FALLBACK)</Text>
             <Text style={styles.sectionSubtitle}>
-              Configure backup keys for automatic fallback on rate limits.
+              API keys are stored only in this browser. Add backup keys for automatic fallback on rate limits.
             </Text>
 
             {effectiveProviders.filter(
@@ -2086,7 +2444,9 @@ export default function SettingsScreen() {
               );
             })}
           </View>
+          )}
 
+          {showSectionAgent && (
           <View style={styles.section}>
             <Text style={styles.sectionTitle}>PERSONA</Text>
             <View style={styles.personaGrid}>
@@ -2112,7 +2472,9 @@ export default function SettingsScreen() {
               ))}
             </View>
           </View>
+          )}
 
+          {showSectionEditor && (
           <View style={styles.section}>
             <Text style={styles.sectionTitle}>EDITOR</Text>
             <View style={styles.settingRow}>
@@ -2120,6 +2482,8 @@ export default function SettingsScreen() {
               <View style={styles.stepper}>
                 <TouchableOpacity
                   style={styles.stepperBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel="Decrease editor font size"
                   onPress={() => updateSettings({ fontSize: Math.max(10, settings.fontSize - 1) })}
                 >
                   <Minus size={14} color={IDE.text} />
@@ -2127,6 +2491,8 @@ export default function SettingsScreen() {
                 <Text style={styles.stepperValue}>{settings.fontSize}px</Text>
                 <TouchableOpacity
                   style={styles.stepperBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel="Increase editor font size"
                   onPress={() => updateSettings({ fontSize: Math.min(24, settings.fontSize + 1) })}
                 >
                   <Plus size={14} color={IDE.text} />
@@ -2152,22 +2518,32 @@ export default function SettingsScreen() {
               />
             </View>
           </View>
+          )}
 
+          {showSectionAgent && (
           <View style={styles.section}>
-            <Text style={styles.sectionTitle}>BEHAVIOR</Text>
+            <Text style={styles.sectionTitle}>AGENT BEHAVIOUR &amp; SAFETY</Text>
             <View style={styles.settingRow}>
               <View style={styles.settingLabelRow}>
                 <Zap size={14} color={IDE.warning} />
-                <Text style={styles.settingLabel}>YOLO Mode</Text>
+                <Text style={styles.settingLabel}>Autonomous Edit Mode</Text>
               </View>
               <Switch
                 value={settings.yoloMode}
-                onValueChange={(v) => updateSettings({ yoloMode: v })}
+                onValueChange={(v) => {
+                  if (v) {
+                    setShowAutonomousConfirmModal(true);
+                  } else {
+                    updateSettings({ yoloMode: false });
+                  }
+                }}
                 trackColor={{ false: IDE.border, true: IDE.warning + '60' }}
                 thumbColor={settings.yoloMode ? IDE.warning : IDE.muted}
               />
             </View>
-            <Text style={styles.settingHint}>AI creates/edits files without asking.</Text>
+            <Text style={styles.settingHint}>
+              Dev0 Agent edits files inside the active sandbox without asking per file. An automatic Restore Point is created before autonomous edits run.
+            </Text>
 
             <View style={styles.settingRow}>
               <View style={styles.settingLabelRow}>
@@ -2197,6 +2573,40 @@ export default function SettingsScreen() {
             </View>
             <Text style={styles.settingHint}>Switch to another provider on rate limit.</Text>
           </View>
+          )}
+
+          {showSectionAbout && (
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>ABOUT &amp; SUPPORT</Text>
+            <View style={styles.settingRow}>
+              <View style={styles.settingLabelRow}>
+                <FileText size={14} color={IDE.accent} />
+                <Text style={styles.settingLabel}>Watch 2-Minute Tutorial</Text>
+              </View>
+              <TouchableOpacity
+                style={[styles.openDashboardButton, { backgroundColor: IDE.accent }]}
+                onPress={() => setShowTutorialModal(true)}
+                activeOpacity={0.75}
+              >
+                <Text style={[styles.openDashboardButtonText, { color: '#000' }]}>Open Tutorial</Text>
+              </TouchableOpacity>
+            </View>
+            <View style={styles.settingRow}>
+              <View style={styles.settingLabelRow}>
+                <Globe size={14} color={IDE.primary} />
+                <Text style={styles.settingLabel}>Architecture &amp; Vision</Text>
+              </View>
+              <TouchableOpacity
+                style={styles.openDashboardButton}
+                onPress={() => setShowMasterConceptModal(true)}
+                activeOpacity={0.75}
+              >
+                <Text style={styles.openDashboardButtonText}>Open Overview</Text>
+              </TouchableOpacity>
+            </View>
+            <SponsorBanner style={{ marginTop: 10, marginBottom: 4 }} />
+          </View>
+          )}
         </>
       ) : (
         <>
@@ -2327,7 +2737,7 @@ export default function SettingsScreen() {
             <View style={styles.settingRow}>
               <View style={styles.settingLabelRow}>
                 <FileText size={14} color={IDE.accent} />
-                <Text style={styles.settingLabel}>Interactive English System Tutorial</Text>
+                <Text style={styles.settingLabel}>Watch 2-Minute Tutorial</Text>
               </View>
               <TouchableOpacity
                 style={[styles.openDashboardButton, { backgroundColor: IDE.accent }]}
@@ -2338,7 +2748,7 @@ export default function SettingsScreen() {
               </TouchableOpacity>
             </View>
             <Text style={styles.settingHint}>
-              Step-by-step English guide to Normal Chat Mode vs. Agent Mode, YAML Skills, Synapse Graph, and Dual Git.
+              Step-by-step guide to Normal Chat Mode vs. Dev0 Agent Mode, YAML Skills, Synapse Graph, and Dual Git Restore Points.
             </Text>
 
             <View style={styles.settingRow}>
@@ -2471,10 +2881,119 @@ export default function SettingsScreen() {
       )}
 
       <View style={styles.footer}>
-        <Text style={styles.footerText}>Dev0 v1.9</Text>
-        <Text style={styles.footerSubtext}>Autonomous AI Software Engineering Workspace & Multi-Agent IDE</Text>
+        <Text style={styles.footerText}>{APP_VERSION_LABEL}</Text>
+        <Text style={styles.footerSubtext}>AI Code Workspace, Dev0 Agent &amp; Synapse Graph</Text>
+        <LegalFooterLinks />
       </View>
     </ScrollView>
+
+      {/* Autonomous Edit Mode Confirmation Modal */}
+      <Modal
+        visible={showAutonomousConfirmModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowAutonomousConfirmModal(false)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(2, 6, 23, 0.78)',
+            justifyContent: 'center',
+            alignItems: 'center',
+            padding: 16,
+          }}
+        >
+          <View
+            style={{
+              width: '100%',
+              maxWidth: 420,
+              backgroundColor: IDE.surface,
+              borderRadius: 14,
+              borderWidth: 1,
+              borderColor: IDE.warning + '65',
+              padding: 18,
+              gap: 12,
+            }}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <ShieldAlert size={20} color={IDE.warning} />
+              <Text style={{ fontSize: 16, fontWeight: '800', color: IDE.text, flex: 1 }}>
+                Enable Autonomous Edit Mode?
+              </Text>
+            </View>
+            <Text style={{ fontSize: 13, color: IDE.textSecondary, lineHeight: 19 }}>
+              Dev0 Agent will create, edit, and delete files inside your active sandbox project without asking for confirmation on each file.
+            </Text>
+            <View
+              style={{
+                backgroundColor: IDE.bg,
+                borderWidth: 1,
+                borderColor: IDE.border,
+                borderRadius: 10,
+                padding: 10,
+                gap: 5,
+              }}
+            >
+              <Text style={{ fontSize: 12, color: IDE.accent, fontWeight: '700' }}>
+                Built-in Safeguards:
+              </Text>
+              <Text style={{ fontSize: 12, color: IDE.textSecondary, lineHeight: 17 }}>
+                • An automatic Git Restore Point is saved before autonomous edits run.
+              </Text>
+              <Text style={{ fontSize: 12, color: IDE.textSecondary, lineHeight: 17 }}>
+                • Edits are strictly confined to the active sandbox project.
+              </Text>
+              <Text style={{ fontSize: 12, color: IDE.textSecondary, lineHeight: 17 }}>
+                • You can pause or disable Autonomous Edit Mode at any time.
+              </Text>
+            </View>
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 4 }}>
+              <TouchableOpacity
+                onPress={() => setShowAutonomousConfirmModal(false)}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel enabling Autonomous Edit Mode"
+                style={{
+                  flex: 1,
+                  minHeight: 44,
+                  borderRadius: 10,
+                  borderWidth: 1,
+                  borderColor: IDE.border,
+                  backgroundColor: IDE.bg,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+                activeOpacity={0.8}
+              >
+                <Text style={{ fontSize: 13, fontWeight: '700', color: IDE.textSecondary }}>
+                  Cancel
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => {
+                  updateSettings({ yoloMode: true });
+                  setShowAutonomousConfirmModal(false);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Confirm and enable Autonomous Edit Mode"
+                style={{
+                  flex: 1,
+                  minHeight: 44,
+                  borderRadius: 10,
+                  backgroundColor: IDE.warning,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  paddingHorizontal: 10,
+                }}
+                activeOpacity={0.8}
+              >
+                <Text style={{ fontSize: 13, fontWeight: '800', color: '#000000' }}>
+                  Enable Autonomous Mode
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       <DynamicProviderModal
         visible={showDynamicProviderModal}

@@ -4,16 +4,19 @@ import {
   TextInput, Modal, FlatList, ActivityIndicator, Platform,
 } from 'react-native';
 import { useRouter } from 'expo-router';
+import Head from 'expo-router/head';
 import * as Clipboard from 'expo-clipboard';
 import {
   Plus, FolderOpen, Search, X, FilePlus, FolderPlus,
-  Download, FileJson, FileText, FolderArchive, CheckCircle, GitBranch, RotateCcw, Trash2,
+  Download, FileJson, FileText, FolderArchive, CheckCircle, GitBranch, RotateCcw, Trash2, Sparkles,
 } from 'lucide-react-native';
 import { IDE } from '@/constants/colors';
+import { PRODUCT_NAME, AGENT_NAME } from '@/constants/branding';
 import { useProject } from '@/providers/ProjectProvider';
 import { useApp } from '@/providers/AppProvider';
 import { FileNode, PROJECT_TYPES } from '@/types';
 import SponsorBanner from '@/components/SponsorBanner';
+import LegalFooterLinks from '@/components/LegalFooterLinks';
 import FileTreeItem from '@/components/FileTreeItem';
 import { SynapseGraphView } from '@/components/SynapseGraphView';
 import { discoverYamlSkills } from '@/utils/skill-loader';
@@ -49,7 +52,7 @@ export default function ProjectsScreen() {
   const [activeFile, setActiveFile] = useState<string | null>(null);
   const [showNewProject, setShowNewProject] = useState<boolean>(false);
   const [newProjectName, setNewProjectName] = useState<string>('');
-  const [newProjectType, setNewProjectType] = useState<string>('android');
+  const [newProjectType, setNewProjectType] = useState<string>('web');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [showSearch, setShowSearch] = useState<boolean>(false);
   const [showNewFileModal, setShowNewFileModal] = useState<boolean>(false);
@@ -261,6 +264,26 @@ export default function ProjectsScreen() {
     setShowNewProject(false);
   }, [newProjectName, newProjectType, createProject]);
 
+  const handleQuickStartTemplate = useCallback(
+    (template: 'blank' | 'react-starter' | 'import-zip') => {
+      if (template === 'blank') {
+        createProject(newProjectName.trim() || 'Blank Sandbox', 'empty');
+        setNewProjectName('');
+        setShowNewProject(false);
+        return;
+      }
+      if (template === 'react-starter') {
+        createProject(newProjectName.trim() || 'React Starter App', 'react-starter');
+        setNewProjectName('');
+        setShowNewProject(false);
+        return;
+      }
+      setShowNewProject(false);
+      router.push('/(tabs)/chat' as any);
+    },
+    [createProject, newProjectName, router],
+  );
+
   const flattenTree = useCallback((nodes: FileNode[], depth: number, basePath: string): { node: FileNode; depth: number; path: string }[] => {
     const result: { node: FileNode; depth: number; path: string }[] = [];
     if (!nodes) return result;
@@ -301,26 +324,34 @@ export default function ProjectsScreen() {
   if (projects.length === 0) {
     return (
       <View style={styles.container}>
+        <Head>
+          <title>Projects · {PRODUCT_NAME}</title>
+          <meta
+            name="description"
+            content="Build and understand code with AI in EZdev — sandboxed projects, Synapse Graph, and automatic Restore Points."
+          />
+        </Head>
         <ScrollView
           style={{ flex: 1 }}
           contentContainerStyle={styles.emptyStateScrollContent}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
         >
-          <SponsorBanner style={{ marginHorizontal: 16, marginTop: 12, marginBottom: 4 }} />
           <View style={styles.emptyStateBody}>
             <View style={styles.emptyStateIconBox}>
               <FolderOpen size={36} color={IDE.primary} />
             </View>
-            <Text style={styles.emptyStateTitle}>No Projects Created Yet</Text>
+            <Text style={styles.emptyStateTitle}>Build and understand code with AI</Text>
             <Text style={styles.emptyStateDescription}>
-              Create a sandboxed project to browse files, edit code, and run Agent Mode — or open
-              the standalone Memory &amp; Code Synapse Graph in Tools.
+              Launch a sandboxed project, inspect code dependencies in the interactive Synapse Graph,
+              and collaborate safely with {AGENT_NAME} backed by automatic Restore Points.
             </Text>
             <View style={styles.emptyStateActions}>
               <TouchableOpacity
                 style={styles.emptyPrimaryBtn}
                 onPress={() => setShowNewProject(true)}
+                accessibilityRole="button"
+                accessibilityLabel="Create First Project"
                 activeOpacity={0.8}
               >
                 <Plus size={16} color="#fff" />
@@ -330,22 +361,28 @@ export default function ProjectsScreen() {
               <TouchableOpacity
                 style={styles.emptySecondaryBtn}
                 onPress={() => router.push('/(tabs)/tools?tab=graph' as any)}
+                accessibilityRole="button"
+                accessibilityLabel="Explore Synapse Graph"
                 activeOpacity={0.8}
               >
                 <GitBranch size={15} color={IDE.accent} />
-                <Text style={styles.emptySecondaryBtnText}>Open Synapse Graph (Tools)</Text>
+                <Text style={styles.emptySecondaryBtnText}>Explore Synapse Graph</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
                 style={styles.emptyTertiaryBtn}
                 onPress={() => setShowTutorialModal(true)}
+                accessibilityRole="button"
+                accessibilityLabel="Watch 2-Minute Tutorial"
                 activeOpacity={0.8}
               >
                 <FileText size={15} color={IDE.accent} />
-                <Text style={styles.emptyTertiaryBtnText}>English Tutorial</Text>
+                <Text style={styles.emptyTertiaryBtnText}>Watch 2-Minute Tutorial</Text>
               </TouchableOpacity>
             </View>
           </View>
+          <SponsorBanner style={{ marginHorizontal: 16, marginTop: 18, marginBottom: 4 }} />
+          <LegalFooterLinks showVersion />
         </ScrollView>
 
         <NewProjectModal
@@ -355,6 +392,7 @@ export default function ProjectsScreen() {
           onChangeName={setNewProjectName}
           onChangeType={setNewProjectType}
           onCreate={handleCreateProject}
+          onQuickStart={handleQuickStartTemplate}
           onClose={() => setShowNewProject(false)}
         />
       </View>
@@ -363,6 +401,13 @@ export default function ProjectsScreen() {
 
   return (
     <View style={styles.container}>
+      <Head>
+        <title>{currentProject ? `${currentProject.name} · ${PRODUCT_NAME}` : `Projects · ${PRODUCT_NAME}`}</title>
+        <meta
+          name="description"
+          content="Browse project files, restore checkpoints, and inspect the Synapse Code Graph in EZdev."
+        />
+      </Head>
       <View style={styles.projectHeader}>
         <ScrollView horizontal showsHorizontalScrollIndicator={Platform.OS === 'web'} style={styles.projectTabs}>
           {projects.map(p => (
@@ -562,6 +607,7 @@ export default function ProjectsScreen() {
               <Text style={styles.emptyListText}>Project is empty. Create files or folders.</Text>
             </View>
           }
+          ListFooterComponent={<LegalFooterLinks />}
         />
       )}
 
@@ -706,6 +752,7 @@ export default function ProjectsScreen() {
         onChangeName={setNewProjectName}
         onChangeType={setNewProjectType}
         onCreate={handleCreateProject}
+        onQuickStart={handleQuickStartTemplate}
         onClose={() => setShowNewProject(false)}
       />
 
@@ -898,29 +945,120 @@ export default function ProjectsScreen() {
   );
 }
 
-function NewProjectModal({ visible, name, type, onChangeName, onChangeType, onCreate, onClose }: {
+function NewProjectModal({
+  visible,
+  name,
+  type,
+  onChangeName,
+  onChangeType,
+  onCreate,
+  onQuickStart,
+  onClose,
+}: {
   visible: boolean;
   name: string;
   type: string;
   onChangeName: (v: string) => void;
   onChangeType: (v: string) => void;
   onCreate: () => void;
+  onQuickStart?: (template: 'blank' | 'react-starter' | 'import-zip') => void;
   onClose: () => void;
 }) {
   return (
-    <Modal visible={visible} transparent animationType="fade">
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <View style={modalStyles.overlay}>
         <View style={modalStyles.container}>
-          <Text style={modalStyles.title}>New Project</Text>
+          <Text style={modalStyles.title}>Create Project</Text>
 
-          <Text style={modalStyles.label}>Project name</Text>
+          {onQuickStart && (
+            <View style={{ marginBottom: 14, gap: 8 }}>
+              <Text style={modalStyles.label}>Quick-Start Templates</Text>
+              <View style={{ gap: 8 }}>
+                <TouchableOpacity
+                  onPress={() => onQuickStart('react-starter')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Start React Starter App template"
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 10,
+                    minHeight: 48,
+                    paddingHorizontal: 12,
+                    paddingVertical: 10,
+                    borderRadius: 10,
+                    backgroundColor: IDE.primary + '1A',
+                    borderWidth: 1,
+                    borderColor: IDE.primary + '60',
+                  }}
+                  activeOpacity={0.8}
+                >
+                  <Sparkles size={16} color={IDE.primary} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: IDE.text }}>
+                      React Starter App (Recommended)
+                    </Text>
+                    <Text style={{ fontSize: 11, color: IDE.textSecondary }}>
+                      Pre-populated TypeScript + React files ready for Synapse Graph
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TouchableOpacity
+                    onPress={() => onQuickStart('blank')}
+                    accessibilityRole="button"
+                    accessibilityLabel="Create Blank Sandbox"
+                    style={{
+                      flex: 1,
+                      minHeight: 44,
+                      paddingHorizontal: 10,
+                      paddingVertical: 8,
+                      borderRadius: 10,
+                      backgroundColor: IDE.bg,
+                      borderWidth: 1,
+                      borderColor: IDE.border,
+                      justifyContent: 'center',
+                      alignItems: 'center',
+                    }}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: IDE.text }}>
+                      Blank Sandbox
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => onQuickStart('import-zip')}
+                    accessibilityRole="button"
+                    accessibilityLabel="Import ZIP in Chat Mode"
+                    style={{
+                      flex: 1,
+                      minHeight: 44,
+                      paddingHorizontal: 10,
+                      paddingVertical: 8,
+                      borderRadius: 10,
+                      backgroundColor: IDE.bg,
+                      borderWidth: 1,
+                      borderColor: IDE.border,
+                      justifyContent: 'center',
+                      alignItems: 'center',
+                    }}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: IDE.text }}>
+                      Import ZIP
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+          )}
+
+          <Text style={modalStyles.label}>Or custom project name</Text>
           <TextInput
             style={modalStyles.input}
             placeholder="MyProject"
             placeholderTextColor={IDE.muted}
             value={name}
             onChangeText={onChangeName}
-            autoFocus
           />
 
           <Text style={modalStyles.label}>Project type</Text>

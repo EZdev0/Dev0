@@ -315,15 +315,15 @@ export interface AIProviderConfig {
 export const AI_PROVIDERS: AIProviderConfig[] = [
   {
     id: 'rork',
-    name: 'Studio AI (Dev0 Free)',
+    name: 'EZdev Free AI',
     protocol: 'openai-chat',
     free: true,
-    pricing: 'Completely free',
-    description: 'Free AI directly in Dev0. No API key required.',
-    keyHint: 'No API key required – ready to use immediately!',
+    pricing: 'Free within shared usage limits',
+    description: 'Built-in EZdev Free AI within shared usage limits. No API key required.',
+    keyHint: 'No API key required — free within shared usage limits',
     supportsModelDiscovery: false,
     models: [
-      { id: 'rork-default', name: 'Dev0 Studio AI (Free)' },
+      { id: 'rork-default', name: 'EZdev Free AI' },
     ],
   },
   {
@@ -781,10 +781,10 @@ export function buildProviderKeyUpdate(
 
 export const PERSONAS: { id: string; name: string; description: string }[] = [
   { id: 'standard', name: 'Standard', description: 'General Coding Assistant' },
-  { id: 'android', name: 'Android Expert', description: 'Kotlin, Java, Jetpack Compose' },
   { id: 'web', name: 'Web Developer', description: 'TypeScript, React, HTML/CSS' },
-  { id: 'python', name: 'Python Expert', description: 'Python, Django, Data Science' },
   { id: 'fullstack', name: 'Fullstack', description: 'Frontend + Backend + DevOps' },
+  { id: 'python', name: 'Python Expert', description: 'Python, Django, Data Science' },
+  { id: 'android', name: 'Android Expert', description: 'Kotlin, Java, Jetpack Compose' },
 ];
 
 export interface ToolRegistryItem {
@@ -852,6 +852,9 @@ export const TOOL_REGISTRY: ToolRegistryItem[] = [
 export function formatModelDisplayLabel(name: string, id: string): string {
   const cleanName = (name || '').trim();
   const cleanId = (id || '').trim();
+  if (cleanId.toLowerCase() === 'rork-default') {
+    return cleanName || 'EZdev Free AI';
+  }
   if (!cleanName) return cleanId;
   if (!cleanId) return cleanName;
   if (cleanName.toLowerCase().includes(cleanId.toLowerCase())) {

@@ -530,10 +530,46 @@ export function repairCorruptedSkillContent(
   };
 }
 
+export const MAX_SKILL_ZIP_ARCHIVE_BYTES = 50 * 1024 * 1024; // 50 MB compressed cap
+export const MAX_SKILL_ZIP_ENTRIES = 2000;
+export const MAX_SKILL_ZIP_EXTRACTED_BYTES = 200 * 1024 * 1024; // 200 MB uncompressed cap
+
+/**
+ * Validates and normalizes an uploaded archive/file path to prevent Zip Slip,
+ * absolute path escapes, backslash traversal, and null-byte injection.
+ * Returns `null` if the path is unsafe.
+ */
+export function sanitizeArchiveEntryPath(rawPath: string): string | null {
+  if (typeof rawPath !== 'string') return null;
+  if (rawPath.includes('\0') || rawPath.includes('\\')) return null;
+
+  const trimmed = rawPath.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('/') || /^[a-zA-Z]:/.test(trimmed)) return null;
+
+  const segments = trimmed.split('/');
+  const cleanSegments: string[] = [];
+  for (const seg of segments) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') return null; // Block parent traversal (Zip Slip)
+    cleanSegments.push(seg);
+  }
+
+  if (cleanSegments.length === 0) return null;
+  return cleanSegments.join('/');
+}
+
+function isZipEntrySymlink(zipEntry: any): boolean {
+  const unixPerm = typeof zipEntry?.unixPermissions === 'number' ? zipEntry.unixPermissions : 0;
+  // POSIX S_IFLNK = 0o120000 (0xA000) in upper 16 bits of external attributes
+  const fileTypeBits = (unixPerm & 0o170000) >>> 0;
+  return fileTypeBits === 0o120000;
+}
+
 /**
  * Extracts all `.md`, `.yml`, `.yaml`, and `AGENTS.md` files from an uploaded `.zip` archive
- * (or individual file uploads) and returns both the extracted file entries and discovered skills
- * (including any corrupted/non-YAML files flagged with `isCorrupted: true` for 1-click AI Fix).
+ * (or individual file uploads) with strict Zip-Slip, symlink, and Zip-Bomb guards,
+ * returning both the extracted file entries and discovered skills.
  */
 export async function importSkillsFromZipOrFiles(
   inputs: {
@@ -546,14 +582,27 @@ export async function importSkillsFromZipOrFiles(
   importedFiles: UploadedSkillFileEntry[];
   skills: ParsedYamlSkill[];
   corruptedCount: number;
+  rejectedEntries: string[];
 }> {
   const importedFiles: UploadedSkillFileEntry[] = [];
+  const rejectedEntries: string[] = [];
   const now = Date.now();
+  let totalExtractedBytes = 0;
 
   for (const item of inputs) {
     const cleanName = (item.fileName || 'skill.md').trim();
     if (/\.zip$/i.test(cleanName)) {
       try {
+        const archiveBytes = item.arrayBuffer
+          ? item.arrayBuffer.byteLength
+          : item.base64Content
+            ? Math.ceil((item.base64Content.length * 3) / 4)
+            : 0;
+        if (archiveBytes > MAX_SKILL_ZIP_ARCHIVE_BYTES) {
+          rejectedEntries.push(`${cleanName} (exceeds 50 MB archive limit)`);
+          continue;
+        }
+
         const zip = new JSZip();
         let loadedZip: JSZip | null = null;
         if (item.arrayBuffer) {
@@ -564,15 +613,38 @@ export async function importSkillsFromZipOrFiles(
         }
         if (loadedZip) {
           const fileNames = Object.keys(loadedZip.files);
+          if (fileNames.length > MAX_SKILL_ZIP_ENTRIES) {
+            rejectedEntries.push(`${cleanName} (exceeds ${MAX_SKILL_ZIP_ENTRIES} entries limit)`);
+            continue;
+          }
+
           for (const entryName of fileNames) {
             const zipEntry = loadedZip.files[entryName];
             if (!zipEntry || zipEntry.dir) continue;
             if (entryName.includes('__MACOSX') || entryName.startsWith('.DS_Store')) continue;
-            if (!/\.(md|yml|yaml)$/i.test(entryName)) continue;
+
+            if (isZipEntrySymlink(zipEntry)) {
+              rejectedEntries.push(`${entryName} (symlink blocked)`);
+              continue;
+            }
+
+            const safePath = sanitizeArchiveEntryPath(entryName);
+            if (!safePath) {
+              rejectedEntries.push(`${entryName} (unsafe path blocked)`);
+              continue;
+            }
+
+            if (!/\.(md|yml|yaml)$/i.test(safePath)) continue;
+
             const content = await zipEntry.async('string');
-            const normalizedPath = entryName.replace(/^\/+/, '');
+            totalExtractedBytes += content.length;
+            if (totalExtractedBytes > MAX_SKILL_ZIP_EXTRACTED_BYTES) {
+              rejectedEntries.push(`${safePath} (decompressed size limit exceeded)`);
+              break;
+            }
+
             importedFiles.push({
-              path: normalizedPath.includes('/') ? normalizedPath : `skills/${normalizedPath}`,
+              path: safePath.includes('/') ? safePath : `skills/${safePath}`,
               content,
               uploadedAt: now,
             });
@@ -582,10 +654,14 @@ export async function importSkillsFromZipOrFiles(
         console.log('[SkillLoader] Failed to extract ZIP archive:', e);
       }
     } else if (/\.(md|yml|yaml)$/i.test(cleanName) && typeof item.textContent === 'string') {
-      const normalizedPath = cleanName.replace(/^\/+/, '');
-      const isAgents = /(^|\/)agents\.md$/i.test(normalizedPath);
+      const safePath = sanitizeArchiveEntryPath(cleanName);
+      if (!safePath) {
+        rejectedEntries.push(`${cleanName} (unsafe path blocked)`);
+        continue;
+      }
+      const isAgents = /(^|\/)agents\.md$/i.test(safePath);
       importedFiles.push({
-        path: isAgents || normalizedPath.includes('/') ? normalizedPath : `skills/${normalizedPath}`,
+        path: isAgents || safePath.includes('/') ? safePath : `skills/${safePath}`,
         content: item.textContent,
         uploadedAt: now,
       });
@@ -599,6 +675,7 @@ export async function importSkillsFromZipOrFiles(
     importedFiles,
     skills,
     corruptedCount,
+    rejectedEntries,
   };
 }
 

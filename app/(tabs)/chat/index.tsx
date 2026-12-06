@@ -10,7 +10,9 @@ import {
   FolderOpen, Code, Search, Lightbulb, PenTool, LayoutDashboard
 } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
+import Head from 'expo-router/head';
 import { IDE } from '@/constants/colors';
+import { PRODUCT_NAME, AGENT_NAME, FREE_PROVIDER_LABEL } from '@/constants/branding';
 import { useChat } from '@/providers/ChatProvider';
 import { useAgent } from '@/providers/AgentProvider';
 import { useProject } from '@/providers/ProjectProvider';
@@ -73,6 +75,7 @@ export default function ChatScreen() {
   const [showAtSuggestions, setShowAtSuggestions] = useState<boolean>(false);
   const [atQuery, setAtQuery] = useState<string>('');
   const [agentMode, setAgentModeState] = useState<boolean>(Boolean(settings?.agentMode));
+  const [guestBannerDismissed, setGuestBannerDismissed] = useState<boolean>(false);
   const [showWorkflowGraphCard, setShowWorkflowGraphCard] = useState<boolean>(false);
   const [workflowChangeRequest, setWorkflowChangeRequest] = useState<string>('');
   const [cronNameInput, setCronNameInput] = useState<string>('');
@@ -367,25 +370,25 @@ export default function ChatScreen() {
   const contextSuggestions = useMemo(() => {
     if (!currentProject) {
       return [
-        { text: 'Create a new project for me', icon: <FolderOpen size={14} color={IDE.muted} />, agent: false },
-        { text: 'Explain how I should start', icon: <Lightbulb size={14} color={IDE.warning} />, agent: false },
-        { text: 'Which programming languages do you support?', icon: <Code size={14} color={IDE.primary} />, agent: false },
-        { text: 'Help me with a code idea', icon: <Sparkles size={14} color={IDE.keyword} />, agent: false },
+        { text: 'Start a React project with a login screen', icon: <FolderOpen size={14} color={IDE.primary} />, agent: false },
+        { text: 'Explain this codebase with Synapse Graph', icon: <Search size={14} color={IDE.accent} />, agent: false },
+        { text: 'Audit my uploaded ZIP for bugs', icon: <Code size={14} color={IDE.warning} />, agent: false },
+        { text: 'Create an execution plan before editing files', icon: <Sparkles size={14} color={IDE.keyword} />, agent: false },
       ];
     }
     const paths = allFilePaths ?? [];
     if (paths.length === 0) {
       return [
-        { text: 'Create the basic structure for my project', icon: <FolderOpen size={14} color={IDE.accent} />, agent: true },
-        { text: 'What should I create first?', icon: <Lightbulb size={14} color={IDE.warning} />, agent: false },
-        { text: 'Create a README.md', icon: <FileText size={14} color={IDE.primary} />, agent: false },
+        { text: 'Start a React project with a login screen', icon: <FolderOpen size={14} color={IDE.accent} />, agent: true },
+        { text: 'Create an execution plan before editing files', icon: <Lightbulb size={14} color={IDE.warning} />, agent: false },
+        { text: 'Create a README.md with setup instructions', icon: <FileText size={14} color={IDE.primary} />, agent: false },
       ];
     }
     return [
-      { text: 'Show me the project structure', icon: <Search size={14} color={IDE.muted} />, agent: false },
-      { text: 'Analyze my project and suggest improvements', icon: <PenTool size={14} color={IDE.primary} />, agent: true },
-      { text: 'Find all TODO comments', icon: <Search size={14} color={IDE.warning} />, agent: false },
-      { text: 'Draft an execution plan for Agent Mode', icon: <Code size={14} color={IDE.keyword} />, agent: false },
+      { text: 'Explain this codebase with Synapse Graph', icon: <Search size={14} color={IDE.accent} />, agent: false },
+      { text: 'Audit my uploaded ZIP for bugs', icon: <PenTool size={14} color={IDE.primary} />, agent: true },
+      { text: 'Find all TODO comments and missing error handling', icon: <Search size={14} color={IDE.warning} />, agent: false },
+      { text: 'Create an execution plan before editing files', icon: <Code size={14} color={IDE.keyword} />, agent: false },
     ];
   }, [currentProject, allFilePaths]);
 
@@ -731,27 +734,73 @@ export default function ChatScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : 'padding'}
       keyboardVerticalOffset={Platform.OS === 'ios' ? 95 : 80}
     >
-      {/* Guest Sign-In Reminder Banner */}
-      {!freePoolState.isAuthenticatedGoogle && (
-        <TouchableOpacity
-          onPress={() => setShowFreePoolModal(true)}
+      <Head>
+        <title>AI Chat · {PRODUCT_NAME}</title>
+        <meta
+          name="description"
+          content="Chat with Dev0 Agent inside EZdev — generate downloadable ZIP bundles, draft execution plans, or edit sandbox projects safely."
+        />
+      </Head>
+
+      {/* Guest Mode Banner with clear local-storage notice & 2 explicit actions */}
+      {!freePoolState.isAuthenticatedGoogle && !guestBannerDismissed && (
+        <View
           style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            backgroundColor: IDE.warning + '18',
+            backgroundColor: IDE.surface,
             borderBottomWidth: 1,
-            borderBottomColor: IDE.warning + '45',
-            paddingHorizontal: 12,
-            paddingVertical: 7,
+            borderBottomColor: IDE.border,
+            paddingHorizontal: 14,
+            paddingVertical: 10,
+            gap: 8,
           }}
-          activeOpacity={0.8}
         >
-          <Text style={{ fontSize: 11, color: IDE.text, flex: 1 }}>
-            🔒 Sandbox Guest Mode — Sign in with Google in <Text style={{ fontWeight: '800', color: IDE.warning }}>AI for Free</Text> to persist projects & use shared pool keys.
+          <Text style={{ fontSize: 12, color: IDE.text, lineHeight: 17 }}>
+            <Text style={{ fontWeight: '700', color: IDE.warning }}>Guest Mode: </Text>
+            Projects and chats are stored locally in this browser. Sign in with Google to sync and unlock shared pool keys.
           </Text>
-          <ChevronRight size={14} color={IDE.warning} />
-        </TouchableOpacity>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            <TouchableOpacity
+              onPress={() => setShowFreePoolModal(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Sign in with Google"
+              style={{
+                minHeight: 40,
+                paddingHorizontal: 12,
+                paddingVertical: 8,
+                borderRadius: 8,
+                backgroundColor: IDE.primary,
+                justifyContent: 'center',
+                alignItems: 'center',
+              }}
+              activeOpacity={0.8}
+            >
+              <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>
+                Sign in with Google
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => setGuestBannerDismissed(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Continue as Guest"
+              style={{
+                minHeight: 40,
+                paddingHorizontal: 12,
+                paddingVertical: 8,
+                borderRadius: 8,
+                backgroundColor: IDE.bg,
+                borderWidth: 1,
+                borderColor: IDE.border,
+                justifyContent: 'center',
+                alignItems: 'center',
+              }}
+              activeOpacity={0.8}
+            >
+              <Text style={{ fontSize: 12, fontWeight: '600', color: IDE.textSecondary }}>
+                Continue as Guest
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
       )}
 
       {workflowGraphBanner}
@@ -765,18 +814,20 @@ export default function ChatScreen() {
           <View style={styles.emptyIcon}>
             <Sparkles size={32} color={IDE.primary} />
           </View>
-          <Text style={styles.emptyTitle}>Dev0 • AI Orchestrator</Text>
+          <Text style={styles.emptyTitle}>{PRODUCT_NAME} · {AGENT_NAME}</Text>
+          <Text style={{ fontSize: 12, color: IDE.primary, fontWeight: '600', marginBottom: 4 }}>
+            {AGENT_NAME} is the coding agent inside {PRODUCT_NAME}
+          </Text>
           <Text style={styles.emptySubtitle}>
             {currentProject
-              ? 'Isolated Sandbox: "' + currentProject.name + '".\nNormal Chat Mode generates downloadable ZIP bundles & Draft Plans; switch to Agent Mode for full project execution!'
-              : 'Normal Chat Mode active (ZIP bundles, Memory Graph, Cross-Chat recall & Execution Plan drafting).'}
+              ? 'Active Sandbox: "' + currentProject.name + '".\nNormal Chat Mode generates downloadable ZIP bundles & Draft Plans; switch to Agent Mode for direct file edits and Restore Points.'
+              : 'Normal Chat Mode active — generate downloadable ZIP bundles, inspect Memory Graph, and draft execution plans before editing files.'}
           </Text>
           {!hasApiKey && (
             <View style={styles.warningBanner}>
               <Text style={styles.warningText}>
-                ⚠️ No API key configured.{"\n"}
-                Go to Settings → AI for Free or API Keys.{"\n\n"}
-                Choose &quot;Dev0 AI ★ Free&quot; or &quot;AI for Free&quot; Pool.
+                No API key configured.{"\n"}
+                Open Settings → AI or API Providers to use {FREE_PROVIDER_LABEL} or add your own key.
               </Text>
             </View>
           )}
@@ -1063,7 +1114,7 @@ export default function ChatScreen() {
         <View style={styles.loadingBar}>
           <ActivityIndicator size="small" color={isPlanning ? IDE.accent : IDE.primary} />
           <Text style={styles.loadingText}>
-            {isPlanning ? 'Main agent planning tasks...' : settings?.selectedProvider === 'rork' ? 'Dev0 AI processing...' : 'AI processing...'}
+            {isPlanning ? `${AGENT_NAME} planning tasks...` : settings?.selectedProvider === 'rork' ? `${FREE_PROVIDER_LABEL} processing...` : 'AI processing...'}
           </Text>
         </View>
       )}
@@ -1103,23 +1154,42 @@ export default function ChatScreen() {
           </TouchableOpacity>
 
           <TouchableOpacity
-            onPress={() => setShowWorkflowGraphCard(prev => !prev)}
+            onPress={() => {
+              if (!freePoolState.isAuthenticatedGoogle) {
+                setShowFreePoolModal(true);
+                return;
+              }
+              setShowWorkflowGraphCard(prev => !prev);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={
+              freePoolState.isAuthenticatedGoogle
+                ? `Toggle Workflow and Cron (${subAgentWorkflow.cronJobs.length})`
+                : 'Workflow and Cron requires sign-in'
+            }
             style={{
               flexDirection: 'row',
               alignItems: 'center',
               gap: 4,
-              backgroundColor: showWorkflowGraphCard ? IDE.accent + '25' : IDE.surface,
+              backgroundColor: !freePoolState.isAuthenticatedGoogle
+                ? IDE.surface
+                : showWorkflowGraphCard ? IDE.accent + '25' : IDE.surface,
               borderWidth: 1,
-              borderColor: showWorkflowGraphCard ? IDE.accent : IDE.border,
+              borderColor: !freePoolState.isAuthenticatedGoogle
+                ? IDE.border
+                : showWorkflowGraphCard ? IDE.accent : IDE.border,
               paddingHorizontal: 7,
               paddingVertical: 3,
               borderRadius: 6,
+              opacity: !freePoolState.isAuthenticatedGoogle ? 0.72 : 1,
             }}
             activeOpacity={0.75}
           >
-            <Zap size={10} color={IDE.accent} />
-            <Text style={{ fontSize: 10, fontWeight: '700', color: showWorkflowGraphCard ? IDE.accent : IDE.textSecondary }}>
-              Workflow & Cron ({subAgentWorkflow.cronJobs.length})
+            <Zap size={10} color={!freePoolState.isAuthenticatedGoogle ? IDE.muted : IDE.accent} />
+            <Text style={{ fontSize: 10, fontWeight: '700', color: !freePoolState.isAuthenticatedGoogle ? IDE.muted : (showWorkflowGraphCard ? IDE.accent : IDE.textSecondary) }}>
+              {freePoolState.isAuthenticatedGoogle
+                ? `Workflow & Cron (${subAgentWorkflow.cronJobs.length})`
+                : 'Workflow & Cron (Sign in required)'}
             </Text>
           </TouchableOpacity>
 
@@ -1205,6 +1275,8 @@ export default function ChatScreen() {
         <TouchableOpacity
           style={[styles.attachBtn, showAttachMenu && styles.attachBtnActive]}
           onPress={handlePaperclipPressFixed}
+          accessibilityRole="button"
+          accessibilityLabel="Attach files or switch mode"
           activeOpacity={0.7}
         >
           <Paperclip size={18} color={showAttachMenu ? IDE.primary : IDE.muted} />
@@ -1212,7 +1284,7 @@ export default function ChatScreen() {
 
         <TextInput
           style={styles.input}
-          placeholder={agentMode ? 'Describe goal in Agent Mode... (@ for files)' : 'Ask AI in Normal Chat Mode (ZIP & Plans)...'}
+          placeholder={agentMode ? 'Describe goal in Agent Mode... (@ for files)' : 'Ask Dev0 Agent in Normal Chat Mode (ZIP & Plans)...'}
           placeholderTextColor={IDE.muted}
           value={input}
           onChangeText={handleInputChange}
@@ -1242,6 +1314,8 @@ export default function ChatScreen() {
           <TouchableOpacity
             style={styles.stopBtn}
             onPress={isExecuting ? stopExecution : stopGeneration}
+            accessibilityRole="button"
+            accessibilityLabel="Stop generation"
             activeOpacity={0.7}
           >
             <Square size={16} color={IDE.danger} fill={IDE.danger} />
@@ -1252,6 +1326,8 @@ export default function ChatScreen() {
               agentMode && input.trim().length > 0 && styles.sendBtnAgent]}
             onPress={handleSend}
             disabled={!input.trim() && attachedFiles.length === 0}
+            accessibilityRole="button"
+            accessibilityLabel="Send message"
             activeOpacity={0.7}
           >
             {agentMode ? (

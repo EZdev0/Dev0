@@ -1,0 +1,17 @@
+{
+  "name": "EZdev — AI Code Workspace",
+  "short_name": "EZdev",
+  "description": "Isolated browser code workspace with Dev0 Agent, Synapse Graph, and automatic Restore Points.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0F172A",
+  "theme_color": "#10B981",
+  "icons": [
+    {
+      "src": "/favicon.ico",
+      "sizes": "48x48 64x64",
+      "type": "image/x-icon"
+    }
+  ]
+}

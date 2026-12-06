@@ -9,6 +9,7 @@ function nid(): string {
 export function createSampleProject(projectType: string): FileNode[] {
   idCounter = 1;
   switch (projectType) {
+    case 'react-starter': return createReactStarterProject();
     case 'android': return createAndroidProject();
     case 'web': return createWebProject();
     case 'python': return createPythonProject();
@@ -16,6 +17,81 @@ export function createSampleProject(projectType: string): FileNode[] {
     case 'studio-ide': return createDockerSandboxTemplateFiles();
     default: return [];
   }
+}
+
+function createReactStarterProject(): FileNode[] {
+  return [
+    {
+      id: nid(),
+      name: 'src',
+      type: 'directory',
+      children: [
+        {
+          id: nid(),
+          name: 'App.tsx',
+          type: 'file',
+          content:
+            'import React from "react";\nimport { AuthCard } from "./components/AuthCard";\nimport { useSession } from "./hooks/useSession";\n\nexport function App() {\n  const { user, signIn, signOut } = useSession();\n\n  return (\n    <main className="app-shell">\n      <header className="app-header">\n        <h1>EZdev React Starter</h1>\n        <p>Explore this codebase in the Synapse Graph or edit with Dev0 Agent.</p>\n      </header>\n      {user ? (\n        <section className="card">\n          <h2>Signed in as {user.email}</h2>\n          <button onClick={signOut}>Sign out</button>\n        </section>\n      ) : (\n        <AuthCard onSubmit={signIn} />\n      )}\n    </main>\n  );\n}\n',
+        },
+        {
+          id: nid(),
+          name: 'components',
+          type: 'directory',
+          children: [
+            {
+              id: nid(),
+              name: 'AuthCard.tsx',
+              type: 'file',
+              content:
+                'import React, { useState } from "react";\nimport { validateEmail } from "../utils/validation";\n\nexport function AuthCard({ onSubmit }: { onSubmit: (email: string) => void }) {\n  const [email, setEmail] = useState("");\n  const [error, setError] = useState<string | null>(null);\n\n  const handleSubmit = (e: React.FormEvent) => {\n    e.preventDefault();\n    if (!validateEmail(email)) {\n      setError("Please enter a valid email address.");\n      return;\n    }\n    setError(null);\n    onSubmit(email.trim());\n  };\n\n  return (\n    <form className="card" onSubmit={handleSubmit}>\n      <label htmlFor="email">Email</label>\n      <input id="email" value={email} onChange={(e) => setEmail(e.target.value)} />\n      {error ? <p className="error">{error}</p> : null}\n      <button type="submit">Continue</button>\n    </form>\n  );\n}\n',
+            },
+          ],
+        },
+        {
+          id: nid(),
+          name: 'hooks',
+          type: 'directory',
+          children: [
+            {
+              id: nid(),
+              name: 'useSession.ts',
+              type: 'file',
+              content:
+                'import { useState, useCallback } from "react";\n\nexport interface SessionUser {\n  email: string;\n  signedInAt: number;\n}\n\nexport function useSession() {\n  const [user, setUser] = useState<SessionUser | null>(null);\n\n  const signIn = useCallback((email: string) => {\n    setUser({ email, signedInAt: Date.now() });\n  }, []);\n\n  const signOut = useCallback(() => {\n    setUser(null);\n  }, []);\n\n  return { user, signIn, signOut };\n}\n',
+            },
+          ],
+        },
+        {
+          id: nid(),
+          name: 'utils',
+          type: 'directory',
+          children: [
+            {
+              id: nid(),
+              name: 'validation.ts',
+              type: 'file',
+              content:
+                'export function validateEmail(input: string): boolean {\n  const clean = input.trim();\n  return /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(clean);\n}\n',
+            },
+          ],
+        },
+      ],
+    },
+    {
+      id: nid(),
+      name: 'package.json',
+      type: 'file',
+      content:
+        '{\n  "name": "ezdev-react-starter",\n  "version": "1.0.0",\n  "scripts": {\n    "dev": "vite",\n    "build": "tsc && vite build"\n  }\n}\n',
+    },
+    {
+      id: nid(),
+      name: 'README.md',
+      type: 'file',
+      content:
+        '# EZdev React Starter\n\nPre-populated TypeScript + React starter sandbox ready for Synapse Graph exploration and Dev0 Agent editing.\n',
+    },
+  ];
 }
 
 function createAndroidProject(): FileNode[] {

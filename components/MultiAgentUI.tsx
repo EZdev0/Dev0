@@ -1,15 +1,55 @@
 /**
- * Multi-Agenten UI Komponenten
- * 
- * - AgentDashboard: Hauptübersicht für Super-Agent Modus
- * - SubAgentCard: Karte für einzelnen Subagents
- * - ToolPermissionDialog: Berechtigungs-Dialog
- * - MemoSection: Überarbeitete Memo-Anzeige
+ * Multi-Agent UI Components for EZdev (Dev0 Agent)
+ *
+ * - AgentDashboard: Main overview and safe guided onboarding for Dev0 Agent & Sub-Agents
+ * - SubAgentCard: Card for individual active sub-agents
+ * - ToolPermissionDialog: Tool execution permission approval dialog
+ * - MemoSection: Persistent project & global memo browser
+ *
+ * All icons use native SVG vectors from `lucide-react-native` (zero font-icon glyph fallbacks).
  */
 
 import React, { useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Modal, TextInput, Platform } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import {
+  Activity,
+  AlertCircle,
+  AlertTriangle,
+  Bookmark,
+  BookOpen,
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  Circle,
+  Clock,
+  Code2,
+  Cpu,
+  FileText,
+  FlaskConical,
+  Folder,
+  FolderOpen,
+  GitBranch,
+  Globe,
+  Hammer,
+  HelpCircle,
+  Hourglass,
+  Inbox,
+  Lock,
+  MessageSquare,
+  Pause,
+  Play,
+  Plus,
+  PlusCircle,
+  Search,
+  ShieldCheck,
+  SkipForward,
+  Sparkles,
+  Trash2,
+  User,
+  Users,
+  Wrench,
+  X,
+} from 'lucide-react-native';
 import { IDE } from '@/constants/colors';
 import { SubAgent, SubAgentType } from '@/utils/multi-agent-system';
 import { Memo } from '@/utils/memo-system';
@@ -51,15 +91,54 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   onNavigateToProjects,
 }) => {
   const [deployModalVisible, setDeployModalVisible] = useState(false);
+  const [pendingAgentOption, setPendingAgentOption] = useState<SubAgentType | null>(null);
   const [selectedAgent, setSelectedAgent] = useState<SubAgent | null>(null);
 
-  const AGENT_OPTIONS: { type: SubAgentType; label: string; desc: string; icon: any; color: string }[] = [
-    { type: 'analyst', label: 'Analyst Agent', desc: 'Read-only code inspection and deep codebase analysis', icon: 'search', color: '#3B82F6' },
-    { type: 'developer', label: 'Developer Agent', desc: 'Feature implementation and code edits (Read-Before-Write)', icon: 'code-slash', color: '#10B981' },
-    { type: 'tester', label: 'Tester Agent', desc: 'Compiles code, runs tests, and finds edge cases', icon: 'flask', color: '#F59E0B' },
-    { type: 'researcher', label: 'Researcher Agent', desc: 'Researches framework documentation and best practices', icon: 'book', color: '#8B5CF6' },
-    { type: 'critic', label: 'Critic Agent', desc: 'Strict AAA quality checks, bug hunting, and code review', icon: 'shield-checkmark', color: '#EF4444' },
+  const AGENT_OPTIONS: {
+    type: SubAgentType;
+    label: string;
+    desc: string;
+    permissionsSummary: string;
+    color: string;
+  }[] = [
+    {
+      type: 'analyst',
+      label: 'Analyst Agent',
+      desc: 'Read-only code inspection and architecture analysis',
+      permissionsSummary: 'Read-only access inside the active sandbox project',
+      color: '#3B82F6',
+    },
+    {
+      type: 'developer',
+      label: 'Developer Agent',
+      desc: 'Feature implementation and code edits (Read-Before-Write)',
+      permissionsSummary: 'Sandbox file read/write with approval or automatic Restore Point',
+      color: '#10B981',
+    },
+    {
+      type: 'tester',
+      label: 'Tester Agent',
+      desc: 'Checks logic, writes tests, and finds edge cases',
+      permissionsSummary: 'Sandbox test inspection and verification only',
+      color: '#F59E0B',
+    },
+    {
+      type: 'researcher',
+      label: 'Researcher Agent',
+      desc: 'Researches framework documentation and technical patterns',
+      permissionsSummary: 'Read-only workspace context + safe web documentation search',
+      color: '#8B5CF6',
+    },
+    {
+      type: 'critic',
+      label: 'Critic Agent',
+      desc: 'Quality review, bug hunting, and security audit checks',
+      permissionsSummary: 'Read-only code review inside the active sandbox project',
+      color: '#EF4444',
+    },
   ];
+
+  const selectedDeployOption = AGENT_OPTIONS.find(o => o.type === pendingAgentOption) || null;
 
   return (
     <View style={styles.dashboard}>
@@ -71,8 +150,10 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
               style={[styles.quickNavBtn, styles.quickNavBtnPrimary]}
               onPress={onNavigateToTools}
               activeOpacity={0.75}
+              accessibilityRole="button"
+              accessibilityLabel="Open Tools Registry"
             >
-              <Ionicons name="construct-outline" size={15} color={IDE.primary} />
+              <Wrench size={15} color={IDE.primary} />
               <Text style={[styles.quickNavText, { color: IDE.primary }]}>Tools Registry</Text>
             </TouchableOpacity>
           )}
@@ -81,8 +162,10 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
               style={styles.quickNavBtn}
               onPress={onNavigateToPlans}
               activeOpacity={0.75}
+              accessibilityRole="button"
+              accessibilityLabel="Open Execution Plans"
             >
-              <Ionicons name="git-network-outline" size={15} color={IDE.textSecondary} />
+              <GitBranch size={15} color={IDE.textSecondary} />
               <Text style={styles.quickNavText}>Plans</Text>
             </TouchableOpacity>
           )}
@@ -91,8 +174,10 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
               style={styles.quickNavBtn}
               onPress={onNavigateToChat}
               activeOpacity={0.75}
+              accessibilityRole="button"
+              accessibilityLabel="Open AI Chat"
             >
-              <Ionicons name="sparkles-outline" size={15} color={IDE.accent} />
+              <Sparkles size={15} color={IDE.accent} />
               <Text style={[styles.quickNavText, { color: IDE.accent }]}>AI Chat</Text>
             </TouchableOpacity>
           )}
@@ -101,8 +186,10 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
               style={styles.quickNavBtn}
               onPress={onNavigateToProjects}
               activeOpacity={0.75}
+              accessibilityRole="button"
+              accessibilityLabel="Open Projects"
             >
-              <Ionicons name="folder-open-outline" size={15} color={IDE.textSecondary} />
+              <FolderOpen size={15} color={IDE.textSecondary} />
               <Text style={styles.quickNavText}>Projects</Text>
             </TouchableOpacity>
           )}
@@ -110,24 +197,31 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       )}
 
       {/* Main Agent Status */}
-      <View style={styles.mainAgentSection}>
+      <View style={styles.mainAgentSection} accessibilityLiveRegion="polite">
         <View style={styles.sectionHeader}>
-          <Ionicons name="pulse" size={24} color={IDE.primary} />
-          <Text style={styles.sectionTitle}>Main Agent</Text>
+          <Activity size={20} color={IDE.primary} />
+          <Text style={styles.sectionTitle}>Dev0 Main Agent</Text>
           <View style={[styles.statusBadge, { backgroundColor: getStatusColor(mainAgentStatus) }]}>
             <Text style={styles.statusText}>{getStatusText(mainAgentStatus)}</Text>
           </View>
         </View>
-        
+
         {currentTask ? (
           <View style={styles.currentTask}>
             <Text style={styles.taskLabel}>Current Task:</Text>
             <Text style={styles.taskContent}>{currentTask}</Text>
           </View>
         ) : (
-          <Text style={{ color: IDE.muted, fontSize: 13, marginTop: 4 }}>
-            System ready. The Main Agent plans tasks and delegates to sub-agents.
-          </Text>
+          <View style={{ gap: 10 }}>
+            <Text style={{ color: IDE.textSecondary, fontSize: 13, lineHeight: 19 }}>
+              Main Agent is ready. Dev0 Agent plans changes inside your sandbox project and delegates specialized tasks to sub-agents only when you launch them.
+            </Text>
+            <View style={{ gap: 6, paddingTop: 2 }}>
+              <Text style={{ color: IDE.muted, fontSize: 12 }}>
+                1. Select or create a sandbox project · 2. Describe your task in AI Chat · 3. Review the plan before changes apply.
+              </Text>
+            </View>
+          </View>
         )}
 
         {hasClarificationQuestions && onSkipClarificationQuestions && (
@@ -137,6 +231,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
               style={{
                 marginTop: 12,
                 backgroundColor: IDE.accent,
+                minHeight: 44,
                 paddingVertical: 11,
                 paddingHorizontal: 14,
                 borderRadius: 8,
@@ -148,40 +243,72 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                 elevation: 20,
               }}
               activeOpacity={0.75}
+              accessibilityRole="button"
+              accessibilityLabel="Skip clarification questions and start immediately"
             >
-              <Ionicons name="play-skip-forward" size={16} color="#fff" />
+              <SkipForward size={16} color="#fff" />
               <Text style={{ color: '#fff', fontWeight: '700', fontSize: 13 }}>
-                Skip & Start Immediately
+                Skip &amp; Start Immediately
               </Text>
             </TouchableOpacity>
           </View>
         )}
       </View>
 
-      {/* Subagents Section */}
+      {/* Sub-Agents Section */}
       <View style={styles.subAgentsSection}>
         <View style={styles.sectionHeader}>
-          <Ionicons name="people" size={24} color={IDE.text} />
+          <Users size={20} color={IDE.text} />
           <Text style={styles.sectionTitle}>Sub-Agents</Text>
-          <View style={styles.countBadge}>
-            <Text style={styles.countText}>{subAgents.length}</Text>
-          </View>
+          <Text style={{ color: IDE.muted, fontSize: 12, fontFamily: 'monospace' }}>
+            · {subAgents.length} active
+          </Text>
         </View>
 
         {subAgents.length === 0 ? (
-          <View style={{ backgroundColor: IDE.surface, borderRadius: 10, padding: 16, alignItems: 'center', marginBottom: 8, borderWidth: 1, borderColor: IDE.border }}>
-            <Ionicons name="cube-outline" size={32} color={IDE.muted} style={{ marginBottom: 8 }} />
-            <Text style={{ color: IDE.text, fontWeight: '600', marginBottom: 4 }}>No sub-agents active</Text>
-            <Text style={{ color: IDE.muted, fontSize: 12, textAlign: 'center', marginBottom: 12 }}>
-              Deploy specialized agents to analyze code, run tests, or implement features.
+          <View
+            style={{
+              backgroundColor: IDE.surface,
+              borderRadius: 10,
+              padding: 16,
+              alignItems: 'center',
+              marginBottom: 8,
+              borderWidth: 1,
+              borderColor: IDE.border,
+              gap: 8,
+            }}
+          >
+            <Cpu size={28} color={IDE.muted} />
+            <Text style={{ color: IDE.text, fontWeight: '700', fontSize: 14 }}>
+              No sub-agents running
+            </Text>
+            <Text style={{ color: IDE.textSecondary, fontSize: 12, textAlign: 'center', lineHeight: 18, maxWidth: 360 }}>
+              Sub-agents run strictly inside your active sandbox project and use your selected AI provider. Review role permissions before starting.
             </Text>
             <TouchableOpacity
-              style={{ backgroundColor: IDE.primary, paddingHorizontal: 16, paddingVertical: 8, borderRadius: 8, flexDirection: 'row', alignItems: 'center', gap: 6 }}
-              onPress={() => setDeployModalVisible(true)}
-              activeOpacity={0.7}
+              style={{
+                marginTop: 4,
+                minHeight: 44,
+                backgroundColor: IDE.primary,
+                paddingHorizontal: 16,
+                paddingVertical: 10,
+                borderRadius: 8,
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 6,
+              }}
+              onPress={() => {
+                setPendingAgentOption(null);
+                setDeployModalVisible(true);
+              }}
+              activeOpacity={0.75}
+              accessibilityRole="button"
+              accessibilityLabel="Configure First Agent"
             >
-              <Ionicons name="add-circle" size={16} color="#fff" />
-              <Text style={{ color: '#fff', fontWeight: '600', fontSize: 13 }}>Deploy First Agent</Text>
+              <PlusCircle size={16} color="#fff" />
+              <Text style={{ color: '#fff', fontWeight: '700', fontSize: 13 }}>
+                Configure First Agent
+              </Text>
             </TouchableOpacity>
           </View>
         ) : (
@@ -196,14 +323,19 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                 }}
               />
             ))}
-            
+
             <TouchableOpacity
               style={styles.deployButton}
-              onPress={() => setDeployModalVisible(true)}
-              activeOpacity={0.7}
+              onPress={() => {
+                setPendingAgentOption(null);
+                setDeployModalVisible(true);
+              }}
+              activeOpacity={0.75}
+              accessibilityRole="button"
+              accessibilityLabel="Configure another Sub-Agent"
             >
-              <Ionicons name="add-circle" size={32} color={IDE.primary} />
-              <Text style={styles.deployText}>Deploy Agent</Text>
+              <PlusCircle size={28} color={IDE.primary} />
+              <Text style={styles.deployText}>Configure Agent</Text>
             </TouchableOpacity>
           </ScrollView>
         )}
@@ -213,11 +345,11 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       {savedSubAgentTemplates.length > 0 && (
         <View style={styles.subAgentsSection}>
           <View style={styles.sectionHeader}>
-            <Ionicons name="bookmark" size={22} color={IDE.accent} />
-            <Text style={styles.sectionTitle}>Saved Sub-Agents List</Text>
-            <View style={styles.countBadge}>
-              <Text style={styles.countText}>{savedSubAgentTemplates.length}</Text>
-            </View>
+            <Bookmark size={20} color={IDE.accent} />
+            <Text style={styles.sectionTitle}>Saved Sub-Agents</Text>
+            <Text style={{ color: IDE.muted, fontSize: 12, fontFamily: 'monospace' }}>
+              · {savedSubAgentTemplates.length}
+            </Text>
           </View>
           {savedSubAgentTemplates.map(tpl => (
             <View
@@ -236,7 +368,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
             >
               <View style={{ flex: 1, paddingRight: 10 }}>
                 <Text style={{ fontSize: 13, fontWeight: '700', color: IDE.text }}>
-                  {tpl.name} · <Text style={{ color: IDE.primary, fontSize: 11 }}>{tpl.role.toUpperCase()}</Text>
+                  {tpl.name} · <Text style={{ color: IDE.primary, fontSize: 11 }}>{tpl.role}</Text>
                 </Text>
                 <Text style={{ fontSize: 11, color: IDE.muted, marginTop: 2 }} numberOfLines={2}>
                   {tpl.description}
@@ -253,31 +385,38 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                       flexDirection: 'row',
                       alignItems: 'center',
                       gap: 5,
+                      minHeight: 40,
                       backgroundColor: IDE.accent,
-                      paddingHorizontal: 10,
-                      paddingVertical: 7,
+                      paddingHorizontal: 12,
+                      paddingVertical: 8,
                       borderRadius: 8,
                     }}
                     activeOpacity={0.75}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Start saved agent ${tpl.name}`}
                   >
-                    <Ionicons name="play" size={13} color="#fff" />
-                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#fff' }}>Start / Ask</Text>
+                    <Play size={13} color="#fff" />
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#fff' }}>Start</Text>
                   </TouchableOpacity>
                 )}
                 {onDeleteSavedSubAgent && (
                   <TouchableOpacity
                     onPress={() => onDeleteSavedSubAgent(tpl.id)}
                     style={{
-                      paddingHorizontal: 8,
-                      paddingVertical: 7,
+                      minWidth: 40,
+                      minHeight: 40,
+                      alignItems: 'center',
+                      justifyContent: 'center',
                       borderRadius: 8,
                       backgroundColor: 'rgba(239, 68, 68, 0.14)',
                       borderWidth: 1,
                       borderColor: 'rgba(239, 68, 68, 0.35)',
                     }}
                     activeOpacity={0.75}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Delete saved agent ${tpl.name}`}
                   >
-                    <Ionicons name="trash-outline" size={14} color="#F87171" />
+                    <Trash2 size={15} color="#F87171" />
                   </TouchableOpacity>
                 )}
               </View>
@@ -289,87 +428,158 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       {/* Agent Coordination Section */}
       <View style={styles.coordinationSection}>
         <View style={styles.sectionHeader}>
-          <Ionicons name="chatbubbles" size={24} color={IDE.text} />
+          <MessageSquare size={20} color={IDE.text} />
           <Text style={styles.sectionTitle}>Agent Coordination</Text>
         </View>
         <View style={styles.coordinationContent}>
           <Text style={styles.coordinationPlaceholder}>
-            Live communication between main agent and sub-agents is coordinated here.
+            Live handoffs between Dev0 Main Agent and active sub-agents appear here while a task is running.
           </Text>
         </View>
       </View>
 
-      {/* Deploy Agent Modal */}
-      <Modal visible={deployModalVisible} transparent animationType="fade">
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.7)', justifyContent: 'center', alignItems: 'center', padding: 20 }}>
-          <View style={{ backgroundColor: IDE.surface, borderRadius: 16, padding: 20, width: '100%', maxWidth: 440, borderWidth: 1, borderColor: IDE.border }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-              <Text style={{ fontSize: 18, fontWeight: 'bold', color: IDE.text }}>Deploy Sub-Agent</Text>
-              <TouchableOpacity onPress={() => setDeployModalVisible(false)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                <Ionicons name="close" size={22} color={IDE.muted} />
-              </TouchableOpacity>
-            </View>
-            <Text style={{ color: IDE.muted, fontSize: 13, marginBottom: 16 }}>
-              Select a specialized AI sub-agent to execute targeted tasks:
-            </Text>
-
-            {AGENT_OPTIONS.map(opt => (
+      {/* Configure & Launch Sub-Agent Modal (with Pre-Launch Safety Summary) */}
+      <Modal
+        visible={deployModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          setPendingAgentOption(null);
+          setDeployModalVisible(false);
+        }}
+      >
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.72)', justifyContent: 'center', alignItems: 'center', padding: 16 }}>
+          <View style={{ backgroundColor: IDE.surface, borderRadius: 12, padding: 20, width: '100%', maxWidth: 460, maxHeight: '90%', borderWidth: 1, borderColor: IDE.border }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <Text style={{ fontSize: 17, fontWeight: '700', color: IDE.text }}>
+                {selectedDeployOption ? `Confirm ${selectedDeployOption.label}` : 'Configure Sub-Agent'}
+              </Text>
               <TouchableOpacity
-                key={opt.type}
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  backgroundColor: IDE.bg,
-                  padding: 12,
-                  borderRadius: 10,
-                  marginBottom: 10,
-                  borderWidth: 1,
-                  borderColor: IDE.border,
-                }}
                 onPress={() => {
-                  onDeploySubAgent(opt.type);
+                  setPendingAgentOption(null);
                   setDeployModalVisible(false);
                 }}
-                activeOpacity={0.7}
+                style={{ minWidth: 40, minHeight: 40, alignItems: 'center', justifyContent: 'center' }}
+                accessibilityRole="button"
+                accessibilityLabel="Close Configure Sub-Agent modal"
               >
-                <View style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: opt.color + '25', justifyContent: 'center', alignItems: 'center', marginRight: 12 }}>
-                  <Ionicons name={opt.icon} size={20} color={opt.color} />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={{ color: IDE.text, fontWeight: 'bold', fontSize: 14 }}>{opt.label}</Text>
-                  <Text style={{ color: IDE.muted, fontSize: 12, marginTop: 2 }}>{opt.desc}</Text>
-                </View>
-                <Ionicons name="chevron-forward" size={16} color={IDE.muted} />
+                <X size={20} color={IDE.muted} />
               </TouchableOpacity>
-            ))}
+            </View>
 
-            <TouchableOpacity
-              style={{ marginTop: 8, padding: 12, borderRadius: 8, backgroundColor: IDE.surface, borderWidth: 1, borderColor: IDE.border, alignItems: 'center' }}
-              onPress={() => setDeployModalVisible(false)}
-            >
-              <Text style={{ color: IDE.muted, fontWeight: '600', fontSize: 13 }}>Cancel</Text>
-            </TouchableOpacity>
+            {selectedDeployOption ? (
+              <View style={{ gap: 12 }}>
+                <Text style={{ color: IDE.textSecondary, fontSize: 13, lineHeight: 19 }}>
+                  {selectedDeployOption.desc}
+                </Text>
+                <View style={{ backgroundColor: IDE.bg, borderWidth: 1, borderColor: IDE.border, borderRadius: 8, padding: 12, gap: 6 }}>
+                  <Text style={{ color: IDE.text, fontSize: 12, fontWeight: '700' }}>Before Starting</Text>
+                  <Text style={{ color: IDE.textSecondary, fontSize: 12, lineHeight: 18 }}>
+                    · Scope: {selectedDeployOption.permissionsSummary}
+                  </Text>
+                  <Text style={{ color: IDE.textSecondary, fontSize: 12, lineHeight: 18 }}>
+                    · Quota: Uses your currently selected AI provider in Settings
+                  </Text>
+                  <Text style={{ color: IDE.textSecondary, fontSize: 12, lineHeight: 18 }}>
+                    · Control: You can pause or stop execution anytime from Chat or Tools
+                  </Text>
+                </View>
+
+                <View style={{ flexDirection: 'row', gap: 10, marginTop: 4 }}>
+                  <TouchableOpacity
+                    style={{ flex: 1, minHeight: 44, borderRadius: 8, borderWidth: 1, borderColor: IDE.border, backgroundColor: IDE.bg, alignItems: 'center', justifyContent: 'center' }}
+                    onPress={() => setPendingAgentOption(null)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Back to role selection"
+                  >
+                    <Text style={{ color: IDE.textSecondary, fontWeight: '600', fontSize: 13 }}>Back</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={{ flex: 1, minHeight: 44, borderRadius: 8, backgroundColor: IDE.primary, alignItems: 'center', justifyContent: 'center' }}
+                    onPress={() => {
+                      onDeploySubAgent(selectedDeployOption.type);
+                      setPendingAgentOption(null);
+                      setDeployModalVisible(false);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Start ${selectedDeployOption.label}`}
+                  >
+                    <Text style={{ color: '#fff', fontWeight: '700', fontSize: 13 }}>Start Agent</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ) : (
+              <ScrollView showsVerticalScrollIndicator={false}>
+                <Text style={{ color: IDE.textSecondary, fontSize: 13, marginBottom: 14, lineHeight: 19 }}>
+                  Choose a role to preview its sandbox permissions before launching:
+                </Text>
+
+                {AGENT_OPTIONS.map(opt => (
+                  <TouchableOpacity
+                    key={opt.type}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      backgroundColor: IDE.bg,
+                      padding: 12,
+                      minHeight: 56,
+                      borderRadius: 10,
+                      marginBottom: 8,
+                      borderWidth: 1,
+                      borderColor: IDE.border,
+                    }}
+                    onPress={() => setPendingAgentOption(opt.type)}
+                    activeOpacity={0.75}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Select ${opt.label}`}
+                  >
+                    <View style={{ width: 36, height: 36, borderRadius: 8, backgroundColor: opt.color + '20', justifyContent: 'center', alignItems: 'center', marginRight: 12 }}>
+                      {renderAgentTypeIcon(opt.type, 18, opt.color)}
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: IDE.text, fontWeight: '700', fontSize: 14 }}>{opt.label}</Text>
+                      <Text style={{ color: IDE.muted, fontSize: 12, marginTop: 2 }}>{opt.desc}</Text>
+                    </View>
+                    <ChevronRight size={16} color={IDE.muted} />
+                  </TouchableOpacity>
+                ))}
+
+                <TouchableOpacity
+                  style={{ marginTop: 6, minHeight: 44, padding: 12, borderRadius: 8, backgroundColor: IDE.bg, borderWidth: 1, borderColor: IDE.border, alignItems: 'center', justifyContent: 'center' }}
+                  onPress={() => setDeployModalVisible(false)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Cancel"
+                >
+                  <Text style={{ color: IDE.muted, fontWeight: '600', fontSize: 13 }}>Cancel</Text>
+                </TouchableOpacity>
+              </ScrollView>
+            )}
           </View>
         </View>
       </Modal>
 
       {/* Selected Agent Detail Modal */}
       {selectedAgent && (
-        <Modal visible={!!selectedAgent} transparent animationType="fade">
-          <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.7)', justifyContent: 'center', alignItems: 'center', padding: 20 }}>
-            <View style={{ backgroundColor: IDE.surface, borderRadius: 16, padding: 20, width: '100%', maxWidth: 440, borderWidth: 1, borderColor: IDE.border }}>
+        <Modal visible={!!selectedAgent} transparent animationType="fade" onRequestClose={() => setSelectedAgent(null)}>
+          <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.72)', justifyContent: 'center', alignItems: 'center', padding: 16 }}>
+            <View style={{ backgroundColor: IDE.surface, borderRadius: 12, padding: 20, width: '100%', maxWidth: 440, borderWidth: 1, borderColor: IDE.border }}>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  <Ionicons name={getAgentTypeIcon(selectedAgent.type) as any} size={22} color={getAgentStatusColor(selectedAgent.status)} />
-                  <Text style={{ fontSize: 17, fontWeight: 'bold', color: IDE.text }}>{selectedAgent.name}</Text>
+                  {renderAgentTypeIcon(selectedAgent.type, 20, getAgentStatusColor(selectedAgent.status))}
+                  <Text style={{ fontSize: 17, fontWeight: '700', color: IDE.text }}>{selectedAgent.name}</Text>
                 </View>
-                <TouchableOpacity onPress={() => setSelectedAgent(null)}>
-                  <Ionicons name="close" size={22} color={IDE.muted} />
+                <TouchableOpacity
+                  onPress={() => setSelectedAgent(null)}
+                  style={{ minWidth: 40, minHeight: 40, alignItems: 'center', justifyContent: 'center' }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Close agent details"
+                >
+                  <X size={20} color={IDE.muted} />
                 </TouchableOpacity>
               </View>
 
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 12 }}>
-                <Ionicons name={getAgentStatusIcon(selectedAgent.status) as any} size={14} color={getAgentStatusColor(selectedAgent.status)} />
+                {renderAgentStatusIcon(selectedAgent.status, 14, getAgentStatusColor(selectedAgent.status))}
                 <Text style={{ color: getAgentStatusColor(selectedAgent.status), fontSize: 12, fontWeight: '600' }}>
                   Status: {getAgentStatusText(selectedAgent.status)}
                 </Text>
@@ -377,7 +587,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
 
               {selectedAgent.currentTask && (
                 <View style={{ backgroundColor: IDE.bg, padding: 10, borderRadius: 8, marginBottom: 10 }}>
-                  <Text style={{ color: IDE.muted, fontSize: 11, fontWeight: 'bold' }}>TASK</Text>
+                  <Text style={{ color: IDE.muted, fontSize: 11, fontWeight: '700' }}>Task</Text>
                   <Text style={{ color: IDE.text, fontSize: 13, marginTop: 2 }}>{selectedAgent.currentTask.title}</Text>
                   <Text style={{ color: IDE.muted, fontSize: 12, marginTop: 2 }}>{selectedAgent.currentTask.description}</Text>
                 </View>
@@ -385,21 +595,23 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
 
               {selectedAgent.result && (
                 <View style={{ backgroundColor: IDE.bg, padding: 10, borderRadius: 8, marginBottom: 10 }}>
-                  <Text style={{ color: IDE.accent, fontSize: 11, fontWeight: 'bold' }}>RESULT</Text>
+                  <Text style={{ color: IDE.accent, fontSize: 11, fontWeight: '700' }}>Result</Text>
                   <Text style={{ color: IDE.text, fontSize: 13, marginTop: 2 }}>{selectedAgent.result.summary}</Text>
                 </View>
               )}
 
               <View style={{ marginBottom: 16 }}>
-                <Text style={{ color: IDE.muted, fontSize: 11, fontWeight: 'bold', marginBottom: 6 }}>PERMISSIONS</Text>
+                <Text style={{ color: IDE.muted, fontSize: 11, fontWeight: '700', marginBottom: 6 }}>Permissions</Text>
                 <Text style={{ color: IDE.textSecondary, fontSize: 12 }}>
                   {selectedAgent.permissions.join(', ')}
                 </Text>
               </View>
 
               <TouchableOpacity
-                style={{ padding: 12, borderRadius: 8, backgroundColor: IDE.primary, alignItems: 'center' }}
+                style={{ minHeight: 44, padding: 12, borderRadius: 8, backgroundColor: IDE.primary, alignItems: 'center', justifyContent: 'center' }}
                 onPress={() => setSelectedAgent(null)}
+                accessibilityRole="button"
+                accessibilityLabel="Close agent detail dialog"
               >
                 <Text style={{ color: '#fff', fontWeight: '600' }}>Close</Text>
               </TouchableOpacity>
@@ -419,21 +631,22 @@ interface SubAgentCardProps {
 }
 
 export const SubAgentCard: React.FC<SubAgentCardProps> = ({ agent, onPress }) => {
-  const statusIcon = getAgentStatusIcon(agent.status);
   const statusColor = getAgentStatusColor(agent.status);
 
   return (
     <TouchableOpacity
-      style={[styles.agentCard, { borderLeftColor: statusColor }]}
+      style={[styles.agentCard, { borderColor: IDE.border }]}
       onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`Inspect sub-agent ${agent.name}, status ${getAgentStatusText(agent.status)}`}
     >
       <View style={styles.cardHeader}>
-        <Ionicons name={getAgentTypeIcon(agent.type) as any} size={28} color={statusColor} />
+        {renderAgentTypeIcon(agent.type, 22, statusColor)}
         <Text style={styles.agentName}>{agent.name}</Text>
       </View>
 
       <View style={styles.cardStatus}>
-        <Ionicons name={statusIcon as any} size={16} color={statusColor} />
+        {renderAgentStatusIcon(agent.status, 14, statusColor)}
         <Text style={[styles.statusText, { color: statusColor }]}>
           {getAgentStatusText(agent.status)}
         </Text>
@@ -450,14 +663,14 @@ export const SubAgentCard: React.FC<SubAgentCardProps> = ({ agent, onPress }) =>
 
       {agent.result && (
         <View style={styles.cardResult}>
-          <Ionicons name="checkmark-circle" size={16} color={IDE.primary} />
+          <CheckCircle2 size={15} color={IDE.primary} />
           <Text style={styles.resultText}>Completed</Text>
         </View>
       )}
 
       {agent.error && (
         <View style={styles.cardError}>
-          <Ionicons name="alert-circle" size={16} color="#EF4444" />
+          <AlertCircle size={15} color="#EF4444" />
           <Text style={styles.errorText}>Error occurred</Text>
         </View>
       )}
@@ -488,26 +701,26 @@ export const ToolPermissionDialog: React.FC<ToolPermissionDialogProps> = ({
   onApprove,
   onReject,
   onAlwaysAllow,
-  onLater
+  onLater,
 }) => {
   return (
     <View style={styles.dialogOverlay}>
       <View style={styles.dialog}>
         <View style={styles.dialogHeader}>
-          <Ionicons name="lock-closed" size={24} color={IDE.text} />
+          <Lock size={22} color={IDE.text} />
           <Text style={styles.dialogTitle}>Tool Permission Required</Text>
         </View>
 
         <View style={styles.dialogContent}>
           {agentName && (
             <View style={styles.infoRow}>
-              <Ionicons name="person" size={16} color={IDE.muted} />
+              <User size={15} color={IDE.muted} />
               <Text style={styles.infoText}>Agent: {agentName}</Text>
             </View>
           )}
 
           <View style={styles.infoRow}>
-            <Ionicons name="hammer" size={16} color={IDE.muted} />
+            <Hammer size={15} color={IDE.muted} />
             <Text style={styles.infoText}>Tool: {toolDisplayName}</Text>
           </View>
 
@@ -524,31 +737,51 @@ export const ToolPermissionDialog: React.FC<ToolPermissionDialogProps> = ({
           </View>
 
           <View style={[styles.riskBadge, { backgroundColor: getRiskColor(riskLevel) }]}>
-            <Ionicons name="warning" size={16} color="#fff" />
+            <AlertTriangle size={15} color="#fff" />
             <Text style={styles.riskText}>Risk: {getRiskText(riskLevel)}</Text>
           </View>
         </View>
 
         <View style={styles.dialogActions}>
-          <TouchableOpacity style={[styles.actionButton, styles.approveButton]} onPress={onApprove}>
-            <Ionicons name="checkmark" size={20} color="#fff" />
+          <TouchableOpacity
+            style={[styles.actionButton, styles.approveButton]}
+            onPress={onApprove}
+            accessibilityRole="button"
+            accessibilityLabel="Approve and execute tool"
+          >
+            <Check size={18} color="#fff" />
             <Text style={styles.actionButtonText}>Execute</Text>
           </TouchableOpacity>
 
-          <TouchableOpacity style={[styles.actionButton, styles.rejectButton]} onPress={onReject}>
-            <Ionicons name="close" size={20} color="#fff" />
+          <TouchableOpacity
+            style={[styles.actionButton, styles.rejectButton]}
+            onPress={onReject}
+            accessibilityRole="button"
+            accessibilityLabel="Reject tool call"
+          >
+            <X size={18} color="#fff" />
             <Text style={styles.actionButtonText}>Reject</Text>
           </TouchableOpacity>
         </View>
 
         <View style={styles.dialogSecondaryActions}>
-          <TouchableOpacity onPress={onAlwaysAllow} style={styles.secondaryButton}>
-            <Ionicons name="time" size={16} color={IDE.primary} />
+          <TouchableOpacity
+            onPress={onAlwaysAllow}
+            style={styles.secondaryButton}
+            accessibilityRole="button"
+            accessibilityLabel="Always allow this tool"
+          >
+            <Clock size={15} color={IDE.primary} />
             <Text style={styles.secondaryButtonText}>Always Allow</Text>
           </TouchableOpacity>
 
-          <TouchableOpacity onPress={onLater} style={styles.secondaryButton}>
-            <Ionicons name="pause" size={16} color={IDE.muted} />
+          <TouchableOpacity
+            onPress={onLater}
+            style={styles.secondaryButton}
+            accessibilityRole="button"
+            accessibilityLabel="Decide later"
+          >
+            <Pause size={15} color={IDE.muted} />
             <Text style={styles.secondaryButtonText}>Later</Text>
           </TouchableOpacity>
         </View>
@@ -557,7 +790,7 @@ export const ToolPermissionDialog: React.FC<ToolPermissionDialogProps> = ({
   );
 };
 
-// ==================== Memo Section (Überarbeitet) ====================
+// ==================== Memo Section ====================
 
 interface MemoSectionProps {
   memos: Memo[];
@@ -570,7 +803,7 @@ export const MemoSection: React.FC<MemoSectionProps> = ({
   memos,
   onCreateMemo,
   onViewMemo,
-  onSearchMemo
+  onSearchMemo,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -581,18 +814,23 @@ export const MemoSection: React.FC<MemoSectionProps> = ({
     <View style={styles.memoSection}>
       <View style={styles.memoHeader}>
         <View style={styles.memoTitleRow}>
-          <Ionicons name="book" size={24} color={IDE.primary} />
+          <BookOpen size={20} color={IDE.primary} />
           <Text style={styles.memoTitle}>Memos</Text>
         </View>
-        
-        <TouchableOpacity style={styles.createButton} onPress={onCreateMemo}>
-          <Ionicons name="add" size={20} color="#fff" />
+
+        <TouchableOpacity
+          style={styles.createButton}
+          onPress={onCreateMemo}
+          accessibilityRole="button"
+          accessibilityLabel="Create new memo"
+        >
+          <Plus size={18} color="#fff" />
         </TouchableOpacity>
       </View>
 
       {/* Search */}
       <View style={styles.searchContainer}>
-        <Ionicons name="search" size={18} color={IDE.muted} />
+        <Search size={16} color={IDE.muted} />
         <TextInput
           placeholder="Search memos..."
           placeholderTextColor={IDE.muted}
@@ -602,6 +840,7 @@ export const MemoSection: React.FC<MemoSectionProps> = ({
             onSearchMemo(text);
           }}
           style={styles.searchInput}
+          accessibilityLabel="Search memos"
         />
       </View>
 
@@ -609,7 +848,7 @@ export const MemoSection: React.FC<MemoSectionProps> = ({
       {globalMemos.length > 0 && (
         <View style={styles.memoGroup}>
           <View style={styles.memoGroupHeader}>
-            <Ionicons name="globe" size={16} color={IDE.primary} />
+            <Globe size={15} color={IDE.primary} />
             <Text style={styles.memoGroupTitle}>Global ({globalMemos.length})</Text>
           </View>
           {globalMemos.slice(0, 5).map(memo => (
@@ -617,8 +856,10 @@ export const MemoSection: React.FC<MemoSectionProps> = ({
               key={memo.id}
               style={styles.memoItem}
               onPress={() => onViewMemo(memo.id)}
+              accessibilityRole="button"
+              accessibilityLabel={`Open global memo ${memo.title}`}
             >
-              <Ionicons name="document-text" size={16} color={IDE.muted} />
+              <FileText size={15} color={IDE.muted} />
               <Text style={styles.memoItemTitle} numberOfLines={1}>{memo.title}</Text>
               <Text style={styles.memoItemDate}>
                 {new Date(memo.createdAt).toLocaleDateString()}
@@ -632,7 +873,7 @@ export const MemoSection: React.FC<MemoSectionProps> = ({
       {localMemos.length > 0 && (
         <View style={styles.memoGroup}>
           <View style={styles.memoGroupHeader}>
-            <Ionicons name="folder" size={16} color={IDE.text} />
+            <Folder size={15} color={IDE.text} />
             <Text style={styles.memoGroupTitle}>Project-specific ({localMemos.length})</Text>
           </View>
           {localMemos.slice(0, 5).map(memo => (
@@ -640,8 +881,10 @@ export const MemoSection: React.FC<MemoSectionProps> = ({
               key={memo.id}
               style={styles.memoItem}
               onPress={() => onViewMemo(memo.id)}
+              accessibilityRole="button"
+              accessibilityLabel={`Open project memo ${memo.title}`}
             >
-              <Ionicons name="file-tray-full" size={16} color={IDE.primary} />
+              <Inbox size={15} color={IDE.primary} />
               <Text style={styles.memoItemTitle} numberOfLines={1}>{memo.title}</Text>
               <Text style={styles.memoItemDate}>
                 {new Date(memo.createdAt).toLocaleDateString()}
@@ -653,10 +896,10 @@ export const MemoSection: React.FC<MemoSectionProps> = ({
 
       {memos.length === 0 && (
         <View style={styles.emptyState}>
-          <Ionicons name="book-outline" size={48} color={IDE.muted} />
-          <Text style={styles.emptyText}>No memos found</Text>
+          <BookOpen size={40} color={IDE.muted} />
+          <Text style={styles.emptyText}>No memos yet</Text>
           <Text style={styles.emptySubtext}>
-            Die KI erstellt automatisch Memos bei wichtigen Erkenntnissen
+            Dev0 Agent automatically saves key project findings here when Memory Learning is enabled.
           </Text>
         </View>
       )}
@@ -671,37 +914,48 @@ function getStatusColor(status: string): string {
     case 'planning': return '#F59E0B';
     case 'executing': return '#3B82F6';
     case 'completed': return '#10B981';
-    default: return '#6B7280';
+    default: return '#10B981';
   }
 }
 
 function getStatusText(status: string): string {
   switch (status) {
-    case 'planning': return 'Planning...';
+    case 'planning': return 'Planning';
     case 'executing': return 'Working';
-    case 'completed': return 'Done';
-    default: return 'Idle';
+    case 'completed': return 'Completed';
+    default: return 'Ready';
   }
 }
 
-function getAgentTypeIcon(type: SubAgentType): string {
+function renderAgentTypeIcon(type: SubAgentType, size: number, color: string) {
   switch (type) {
-    case 'analyst': return 'search';
-    case 'developer': return 'code-slash';
-    case 'tester': return 'flask';
-    case 'researcher': return 'library';
-    case 'critic': return 'shield-checkmark';
-    default: return 'help-circle';
+    case 'analyst':
+      return <Search size={size} color={color} />;
+    case 'developer':
+      return <Code2 size={size} color={color} />;
+    case 'tester':
+      return <FlaskConical size={size} color={color} />;
+    case 'researcher':
+      return <BookOpen size={size} color={color} />;
+    case 'critic':
+      return <ShieldCheck size={size} color={color} />;
+    default:
+      return <HelpCircle size={size} color={color} />;
   }
 }
 
-function getAgentStatusIcon(status: SubAgent['status']): string {
+function renderAgentStatusIcon(status: SubAgent['status'], size: number, color: string) {
   switch (status) {
-    case 'working': return 'hourglass';
-    case 'completed': return 'checkmark-circle';
-    case 'error': return 'alert-circle';
-    case 'waiting': return 'time';
-    default: return 'ellipse';
+    case 'working':
+      return <Hourglass size={size} color={color} />;
+    case 'completed':
+      return <CheckCircle2 size={size} color={color} />;
+    case 'error':
+      return <AlertCircle size={size} color={color} />;
+    case 'waiting':
+      return <Clock size={size} color={color} />;
+    default:
+      return <Circle size={size} color={color} />;
   }
 }
 
@@ -717,11 +971,11 @@ function getAgentStatusColor(status: SubAgent['status']): string {
 
 function getAgentStatusText(status: SubAgent['status']): string {
   switch (status) {
-    case 'working': return 'Working...';
+    case 'working': return 'Working';
     case 'completed': return 'Completed';
     case 'error': return 'Error';
     case 'waiting': return 'Waiting';
-    default: return 'Idle';
+    default: return 'Ready';
   }
 }
 
@@ -735,9 +989,9 @@ function getRiskColor(level: 'low' | 'medium' | 'high'): string {
 
 function getRiskText(level: 'low' | 'medium' | 'high'): string {
   switch (level) {
-    case 'low': return 'Niedrig';
-    case 'medium': return 'Mittel';
-    case 'high': return 'Hoch';
+    case 'low': return 'Low';
+    case 'medium': return 'Medium';
+    case 'high': return 'High';
   }
 }
 

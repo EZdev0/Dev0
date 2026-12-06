@@ -43,6 +43,7 @@ import {
   findRestorePoint,
   formatGitStatusReport,
 } from '@/utils/git-restore';
+import { wrapUntrustedProjectFile } from '@/utils/context-security';
 import { readOtherChatMessages } from '@/utils/cross-chat-reader';
 import {
   normalizeSubAgentSlug,
@@ -100,6 +101,7 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
   const activePlanIdRef = useRef<string | null>(null);
   activePlanIdRef.current = activePlanId;
   const lastUserRequestRef = useRef<string>('');
+  const lastAutoRestoreTsRef = useRef<number>(0);
 
   const {
     settings,
@@ -275,13 +277,32 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
       result: truncateToolResult(res.result || '', MAX_TOOL_RESULT_LENGTH),
     });
 
+    const ensureAutonomousRestorePoint = async (actionLabel: string): Promise<string | null> => {
+      if (!settings.yoloMode || !currentProject) return null;
+      const now = Date.now();
+      if (now - lastAutoRestoreTsRef.current < 30_000) return null;
+      try {
+        await createRestorePoint({
+          projectId: currentProject.id,
+          label: `Auto-checkpoint before autonomous ${actionLabel}`,
+          filesTree: currentProject.files,
+          author: 'auto',
+        });
+        lastAutoRestoreTsRef.current = now;
+        return null;
+      } catch (err) {
+        return `ERROR: Autonomous edit blocked because automatic Restore Point failed (${err instanceof Error ? err.message : 'unknown error'}).`;
+      }
+    };
+
     try {
       switch (name) {
         case 'read_file': {
           if (!args?.path) return { result: 'ERROR: No file path provided.' };
           const content = getFileContent(args.path);
           if (content === null) return { result: 'ERROR: File "' + args.path + '" not found.' };
-          return wrapResult({ result: content });
+          const fenced = wrapUntrustedProjectFile(args.path, content);
+          return wrapResult({ result: fenced.wrappedContent });
         }
         case 'read_lines': {
           if (!args?.path) return { result: 'ERROR: No file path provided.' };
@@ -290,10 +311,14 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
           const lines = content.split('\n');
           const start = Math.max(0, (args.start_line || 1) - 1);
           const end = Math.min(lines.length, args.end_line || lines.length);
-          return wrapResult({ result: lines.slice(start, end).map((l: string, i: number) => (start + i + 1) + ': ' + l).join('\n') });
+          const numbered = lines.slice(start, end).map((l: string, i: number) => (start + i + 1) + ': ' + l).join('\n');
+          const fenced = wrapUntrustedProjectFile(args.path, numbered);
+          return wrapResult({ result: fenced.wrappedContent });
         }
         case 'write_file': {
           if (!args?.path) return { result: 'ERROR: No file path provided.' };
+          const rpErr = await ensureAutonomousRestorePoint(`write ${args.path}`);
+          if (rpErr) return { result: rpErr };
           const existed = getFileContent(args.path) !== null;
           updateFileContent(args.path, args.content ?? '');
           const lineCount = (args.content || '').split('\n').length;
@@ -304,6 +329,8 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
         }
         case 'create_file': {
           if (!args?.path) return { result: 'ERROR: No file path provided.' };
+          const rpErr = await ensureAutonomousRestorePoint(`create ${args.path}`);
+          if (rpErr) return { result: rpErr };
           createFile(args.path, args.content || '');
           return { result: 'File "' + args.path + '" created.', fileAction: { type: 'created', path: args.path } };
         }
@@ -313,17 +340,23 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
           const content = getFileContent(args.path);
           if (content === null) return { result: 'ERROR: File "' + args.path + '" not found. Please read with read_file first.' };
           if (!content.includes(args.old_text)) return { result: 'ERROR: Text not found in "' + args.path + '". Please read the file again.' };
+          const rpErr = await ensureAutonomousRestorePoint(`edit ${args.path}`);
+          if (rpErr) return { result: rpErr };
           const newContent = content.replace(args.old_text, args.new_text ?? '');
           updateFileContent(args.path, newContent);
           return { result: 'File "' + args.path + '" edited.', fileAction: { type: 'modified', path: args.path } };
         }
         case 'delete_file': {
           if (!args?.path) return { result: 'ERROR: No file path provided.' };
+          const rpErr = await ensureAutonomousRestorePoint(`delete ${args.path}`);
+          if (rpErr) return { result: rpErr };
           deleteFile(args.path);
           return { result: 'File "' + args.path + '" deleted.', fileAction: { type: 'deleted', path: args.path } };
         }
         case 'rename_file': {
           if (!args?.old_path || !args?.new_path) return { result: 'ERROR: old_path and new_path are required.' };
+          const rpErr = await ensureAutonomousRestorePoint(`rename ${args.old_path}`);
+          if (rpErr) return { result: rpErr };
           renameFile(args.old_path, args.new_path);
           return { result: 'File renamed to "' + args.new_path + '".', fileAction: { type: 'modified', path: args.new_path } };
         }
@@ -338,6 +371,8 @@ export const [AgentProvider, useAgent] = createContextHook(() => {
           if (args?.find === undefined || args?.find === null || args.find === '') return { result: 'ERROR: Search text (find) is missing.' };
           const content = getFileContent(args.path);
           if (content === null) return { result: 'ERROR: File "' + args.path + '" not found.' };
+          const rpErr = await ensureAutonomousRestorePoint(`find_replace ${args.path}`);
+          if (rpErr) return { result: rpErr };
           let newContent: string;
           let count: number;
           if (args.all) {

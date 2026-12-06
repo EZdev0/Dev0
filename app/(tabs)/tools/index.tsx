@@ -12,11 +12,13 @@ import {
   Network, FileCode, Cpu, ExternalLink, Sparkles,
 } from 'lucide-react-native';
 import { IDE } from '@/constants/colors';
+import { PRODUCT_NAME } from '@/constants/branding';
 import { useApp } from '@/providers/AppProvider';
 import { useProject } from '@/providers/ProjectProvider';
 import { useChat } from '@/providers/ChatProvider';
 import { useAgent } from '@/providers/AgentProvider';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import Head from 'expo-router/head';
 import { AgentDashboard } from '@/components/MultiAgentUI';
 import { SynapseGraphView } from '@/components/SynapseGraphView';
 import { SubAgent, createSubAgent } from '@/utils/multi-agent-system';
@@ -318,6 +320,13 @@ export default function ToolsScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}
     >
+      <Head>
+        <title>Tools &amp; Synapse Graph · {PRODUCT_NAME}</title>
+        <meta
+          name="description"
+          content="Configure Dev0 Agent Dashboard, Tool Permissions, Execution Plans, and the interactive Synapse Code & Memory Graph in EZdev."
+        />
+      </Head>
       <View style={styles.tabBarWrapper}>
         <ScrollView
           horizontal
@@ -547,7 +556,7 @@ export default function ToolsScreen() {
                     ? 'Agent Mode is enabled, but no project is open yet — open or create a project in Projects to activate Filesystem, Git & Sub-Agent tools.'
                     : 'Normal Chat Mode active: Filesystem, Git & Sub-Agent tools are paused until you switch to Agent Mode (with an open project). Toggle "Show All Tools" to inspect or configure them.'
                   : 'Agent Mode active: Filesystem, Git, Synapse Graph & Sub-Agent tools are active. Chat-only ZIP tools (zip_create, zip_read, draft_agent_plan) are paused so Dev0 edits project files directly.'}
-                {settings.yoloMode ? ' YOLO mode overrides all permissions.' : ''}
+                {settings.yoloMode ? ' Autonomous Edit Mode overrides per-tool prompts.' : ''}
               </Text>
               {settings.agentMode && !currentProject ? (
                 <TouchableOpacity
@@ -633,7 +642,7 @@ export default function ToolsScreen() {
                                   ) : null}
                                   {isYoloOverride ? (
                                     <View style={styles.yoloOverridePill}>
-                                      <Text style={styles.yoloOverridePillText}>YOLO</Text>
+                                      <Text style={styles.yoloOverridePillText}>AUTO</Text>
                                     </View>
                                   ) : null}
                                 </View>
@@ -1137,14 +1146,14 @@ function ToolDetailModal({ tool, permission, onChangePermission, onClose, yoloMo
                 {yoloMode ? (
                   <View style={tdStyles.yoloBadge}>
                     <Zap size={10} color={IDE.warning} />
-                    <Text style={tdStyles.yoloBadgeText}>YOLO overrides</Text>
+                    <Text style={tdStyles.yoloBadgeText}>Autonomous overrides</Text>
                   </View>
                 ) : null}
               </View>
               {yoloMode ? (
                 <View style={tdStyles.yoloNotice}>
                   <Text style={tdStyles.yoloNoticeText}>
-                    YOLO mode is active. All tools are executed automatically without asking. Disable YOLO in settings to use individual permissions.
+                    Autonomous Edit Mode is active. Tools run inside the active sandbox without asking per file, protected by an automatic Restore Point. Disable Autonomous Edit Mode in Settings to use individual permissions.
                   </Text>
                 </View>
               ) : null}

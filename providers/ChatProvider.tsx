@@ -68,6 +68,7 @@ import {
   findRestorePoint,
   formatGitStatusReport,
 } from '@/utils/git-restore';
+import { wrapUntrustedProjectFile } from '@/utils/context-security';
 import { isWafChallengeError, WafChallengeDescriptor } from '@/utils/waf-session';
 import { resolveProviderProfile } from '@/utils/provider-registry';
 import { isLocalEndpointUrl } from '@/utils/url-safety';
@@ -110,6 +111,7 @@ export const [ChatProvider, useChat] = createContextHook(() => {
   const currentChatSessionIdRef = useRef<string>('chat_' + Date.now().toString(36));
   const pendingZipArtifactsRef = useRef<ChatZipArtifact[]>([]);
   const pendingDraftPlansRef = useRef<DraftedAgentPlan[]>([]);
+  const lastAutoRestoreTsRef = useRef<number>(0);
 
   const {
     triggerSponsorInteraction,
@@ -1282,7 +1284,8 @@ export const [ChatProvider, useChat] = createContextHook(() => {
             const content = getFileContent(args.path);
             if (content === null)
               return { result: 'ERROR: File "' + args.path + '" not found.' };
-            return wrapResult({ result: content });
+            const fenced = wrapUntrustedProjectFile(args.path, content);
+            return wrapResult({ result: fenced.wrappedContent });
           }
           case 'read_lines': {
             if (!args?.path) return { result: 'ERROR: No file path provided.' };
@@ -1292,15 +1295,28 @@ export const [ChatProvider, useChat] = createContextHook(() => {
             const lines = content.split('\n');
             const start = Math.max(0, (args.start_line || 1) - 1);
             const end = Math.min(lines.length, args.end_line || lines.length);
-            return wrapResult({
-              result: lines
-                .slice(start, end)
-                .map((l: string, i: number) => start + i + 1 + ': ' + l)
-                .join('\n'),
-            });
+            const numbered = lines
+              .slice(start, end)
+              .map((l: string, i: number) => start + i + 1 + ': ' + l)
+              .join('\n');
+            const fenced = wrapUntrustedProjectFile(args.path, numbered);
+            return wrapResult({ result: fenced.wrappedContent });
           }
           case 'write_file': {
             if (!args?.path) return { result: 'ERROR: No file path provided.' };
+            if (settingsRef.current.yoloMode && currentProject && Date.now() - lastAutoRestoreTsRef.current >= 30_000) {
+              try {
+                await createRestorePoint({
+                  projectId: currentProject.id,
+                  label: `Auto-checkpoint before autonomous write ${args.path}`,
+                  filesTree: currentProject.files,
+                  author: 'auto',
+                });
+                lastAutoRestoreTsRef.current = Date.now();
+              } catch (err) {
+                return { result: `ERROR: Autonomous write blocked because Restore Point failed (${err instanceof Error ? err.message : 'unknown error'}).` };
+              }
+            }
             updateFileContent(args.path, args.content ?? '');
             return {
               result:
@@ -1313,6 +1329,19 @@ export const [ChatProvider, useChat] = createContextHook(() => {
           }
           case 'create_file': {
             if (!args?.path) return { result: 'ERROR: No file path provided.' };
+            if (settingsRef.current.yoloMode && currentProject && Date.now() - lastAutoRestoreTsRef.current >= 30_000) {
+              try {
+                await createRestorePoint({
+                  projectId: currentProject.id,
+                  label: `Auto-checkpoint before autonomous create ${args.path}`,
+                  filesTree: currentProject.files,
+                  author: 'auto',
+                });
+                lastAutoRestoreTsRef.current = Date.now();
+              } catch (err) {
+                return { result: `ERROR: Autonomous create blocked because Restore Point failed (${err instanceof Error ? err.message : 'unknown error'}).` };
+              }
+            }
             createFile(args.path, args.content || '');
             return { result: 'File "' + args.path + '" created.' };
           }
@@ -1329,18 +1358,35 @@ export const [ChatProvider, useChat] = createContextHook(() => {
                 result:
                   'ERROR: Text not found in "' + args.path + '". Please read the file again.',
               };
+            if (settingsRef.current.yoloMode && currentProject && Date.now() - lastAutoRestoreTsRef.current >= 30_000) {
+              try {
+                await createRestorePoint({
+                  projectId: currentProject.id,
+                  label: `Auto-checkpoint before autonomous edit ${args.path}`,
+                  filesTree: currentProject.files,
+                  author: 'auto',
+                });
+                lastAutoRestoreTsRef.current = Date.now();
+              } catch (err) {
+                return { result: `ERROR: Autonomous edit blocked because Restore Point failed (${err instanceof Error ? err.message : 'unknown error'}).` };
+              }
+            }
             updateFileContent(args.path, content.replace(args.old_text, args.new_text ?? ''));
             return { result: 'File "' + args.path + '" edited.' };
           }
           case 'delete_file': {
             if (!args?.path) return { result: 'ERROR: No file path provided.' };
             if (currentProject) {
-              await createRestorePoint({
-                projectId: currentProject.id,
-                label: `Auto-checkpoint before deleting ${args.path}`,
-                filesTree: currentProject.files,
-                author: 'auto',
-              });
+              try {
+                await createRestorePoint({
+                  projectId: currentProject.id,
+                  label: `Auto-checkpoint before deleting ${args.path}`,
+                  filesTree: currentProject.files,
+                  author: 'auto',
+                });
+              } catch (err) {
+                return { result: `ERROR: Delete blocked because Restore Point failed (${err instanceof Error ? err.message : 'unknown error'}).` };
+              }
             }
             deleteFile(args.path);
             return { result: 'File "' + args.path + '" deleted (restore point auto-saved).' };
@@ -1362,6 +1408,19 @@ export const [ChatProvider, useChat] = createContextHook(() => {
             if (!args?.find) return { result: 'ERROR: Search text is missing.' };
             const content = getFileContent(args.path);
             if (content === null) return { result: 'ERROR: File not found.' };
+            if (settingsRef.current.yoloMode && currentProject && Date.now() - lastAutoRestoreTsRef.current >= 30_000) {
+              try {
+                await createRestorePoint({
+                  projectId: currentProject.id,
+                  label: `Auto-checkpoint before autonomous replace in ${args.path}`,
+                  filesTree: currentProject.files,
+                  author: 'auto',
+                });
+                lastAutoRestoreTsRef.current = Date.now();
+              } catch (err) {
+                return { result: `ERROR: Autonomous replace blocked because Restore Point failed (${err instanceof Error ? err.message : 'unknown error'}).` };
+              }
+            }
             const count = content.split(args.find).length - 1;
             updateFileContent(
               args.path,

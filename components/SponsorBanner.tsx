@@ -39,7 +39,7 @@ function SponsorButtonEmbed() {
 }
 
 export default function SponsorBanner({ style }: { style?: any }) {
-  const { settings } = useApp();
+  const { settings, updateSettings } = useApp();
 
   if (settings?.hideSponsor) {
     return null;
@@ -47,13 +47,25 @@ export default function SponsorBanner({ style }: { style?: any }) {
 
   return (
     <View style={[styles.bannerCard, style]}>
-      <View style={styles.bannerHeader}>
-        <Heart size={16} color={IDE.primary} />
-        <Text style={styles.bannerTitle}>Support EZdev</Text>
+      <View style={styles.bannerHeaderRow}>
+        <View style={styles.bannerHeader}>
+          <Heart size={16} color={IDE.primary} />
+          <Text style={styles.bannerTitle}>Support EZdev</Text>
+        </View>
+        <TouchableOpacity
+          style={styles.dismissBtn}
+          onPress={() => updateSettings({ hideSponsor: true })}
+          accessibilityRole="button"
+          accessibilityLabel="Dismiss support banner"
+          activeOpacity={0.75}
+          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+        >
+          <X size={16} color={IDE.muted} />
+        </TouchableOpacity>
       </View>
       <Text style={styles.bannerBody}>
         A little support goes a long way. Explore our sponsor program or reach out at
-        EZdev-info@proton.me with feedback and ideas. You can hide this banner anytime in Settings.
+        EZdev-info@proton.me with feedback and ideas.
       </Text>
       <SponsorButtonEmbed />
     </View>
@@ -106,7 +118,7 @@ export function SponsorOverlay() {
               <Text style={styles.title}>Support EZdev</Text>
             </View>
             <Text style={styles.bodyText}>
-              We invest significant time and care into building Dev0. To keep the workspace free and
+              We invest significant time and care into building EZdev. To keep the workspace free and
               open-source, we rely on community support.
             </Text>
             <Text style={styles.bodyText}>
@@ -136,10 +148,26 @@ const styles = StyleSheet.create({
     borderColor: IDE.border,
     gap: 10,
   },
+  bannerHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
   bannerHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+  },
+  dismissBtn: {
+    minWidth: 40,
+    minHeight: 40,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: IDE.bg,
+    borderWidth: 1,
+    borderColor: IDE.border,
   },
   bannerTitle: {
     color: IDE.text,
