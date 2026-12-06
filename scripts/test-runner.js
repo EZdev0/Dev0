@@ -213,6 +213,9 @@ require('../__tests__/utils/public-netlify-readiness.test.ts');
 // 16. Load EZdev Audit v1 & Deep-Audit v2 Remediation test
 require('../__tests__/utils/ezdev-audit-v2-remediation.test.ts');
 
+// 17. Load EZdev Audit v3 Responsive UI Foundation & CI Gate test
+require('../__tests__/utils/ui-foundation-v3.test.ts');
+
 (async () => {
   for (const item of testQueue) {
     if (item.type === 'suite') {
