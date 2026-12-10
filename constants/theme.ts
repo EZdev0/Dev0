@@ -130,3 +130,18 @@ export function getPagePadding(width: number): number {
       return SPACE.xxl;
   }
 }
+
+/** True when viewport is wider than tall (landscape / Querformat). */
+export function isLandscapeViewport(width: number, height: number): boolean {
+  return Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0 && width > height;
+}
+
+/** True on phones or compact windows held in landscape (short vertical height < 520px). */
+export function isCompactHeightLandscape(width: number, height: number): boolean {
+  return isLandscapeViewport(width, height) && height < 520;
+}
+
+/** True on tablets, landscape phones (>= 768px), laptops, and desktops where 2-column layouts shine. */
+export function shouldUseTwoColumnLayout(width: number): boolean {
+  return Number.isFinite(width) && width >= 768;
+}

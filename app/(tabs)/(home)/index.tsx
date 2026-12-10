@@ -12,6 +12,7 @@ import {
 } from 'lucide-react-native';
 import { IDE } from '@/constants/colors';
 import { PRODUCT_NAME, AGENT_NAME } from '@/constants/branding';
+import { useBreakpoint } from '@/hooks/useBreakpoint';
 import { useProject } from '@/providers/ProjectProvider';
 import { useApp } from '@/providers/AppProvider';
 import { FileNode, PROJECT_TYPES } from '@/types';
@@ -32,6 +33,7 @@ import {
 
 export default function ProjectsScreen() {
   const router = useRouter();
+  const { isCompactLandscape, isTwoColumnLayout, pagePadding } = useBreakpoint();
   const {
     projects, currentProject, files, selectProject, createProject, deleteProject,
     restoreProjectFiles, deleteFile, createFile, createDirectory, renameFile,
@@ -333,22 +335,68 @@ export default function ProjectsScreen() {
         </Head>
         <ScrollView
           style={{ flex: 1 }}
-          contentContainerStyle={styles.emptyStateScrollContent}
+          contentContainerStyle={[
+            styles.emptyStateScrollContent,
+            { paddingHorizontal: pagePadding },
+          ]}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
         >
-          <View style={styles.emptyStateBody}>
-            <View style={styles.emptyStateIconBox}>
-              <FolderOpen size={36} color={IDE.primary} />
+          <View
+            style={[
+              styles.emptyStateBody,
+              {
+                maxWidth: 760,
+                width: '100%',
+                alignSelf: 'center',
+                paddingHorizontal: 0,
+                paddingTop: isCompactLandscape ? 10 : 20,
+                paddingBottom: isCompactLandscape ? 14 : 24,
+              },
+            ]}
+          >
+            <View
+              style={[
+                styles.emptyStateIconBox,
+                isCompactLandscape && { width: 50, height: 50, borderRadius: 14, marginBottom: 10 },
+              ]}
+            >
+              <FolderOpen size={isCompactLandscape ? 24 : 36} color={IDE.primary} />
             </View>
-            <Text style={styles.emptyStateTitle}>Build and understand code with AI</Text>
-            <Text style={styles.emptyStateDescription}>
+            <Text
+              style={[
+                styles.emptyStateTitle,
+                isCompactLandscape && { fontSize: 18, marginBottom: 4 },
+              ]}
+            >
+              Build and understand code with AI
+            </Text>
+            <Text
+              style={[
+                styles.emptyStateDescription,
+                { maxWidth: 560 },
+                isCompactLandscape && { fontSize: 12, lineHeight: 18, marginBottom: 12 },
+              ]}
+            >
               Launch a sandboxed project, inspect code dependencies in the interactive Synapse Graph,
               and collaborate safely with {AGENT_NAME} backed by automatic Restore Points.
             </Text>
-            <View style={styles.emptyStateActions}>
+            <View
+              style={[
+                styles.emptyStateActions,
+                (isTwoColumnLayout || isCompactLandscape) && {
+                  flexDirection: 'row',
+                  flexWrap: 'wrap',
+                  justifyContent: 'center',
+                  maxWidth: 720,
+                },
+              ]}
+            >
               <TouchableOpacity
-                style={styles.emptyPrimaryBtn}
+                style={[
+                  styles.emptyPrimaryBtn,
+                  (isTwoColumnLayout || isCompactLandscape) && { width: 'auto', paddingHorizontal: 18 },
+                ]}
                 onPress={() => setShowNewProject(true)}
                 accessibilityRole="button"
                 accessibilityLabel="Create First Project"
@@ -359,7 +407,10 @@ export default function ProjectsScreen() {
               </TouchableOpacity>
 
               <TouchableOpacity
-                style={styles.emptySecondaryBtn}
+                style={[
+                  styles.emptySecondaryBtn,
+                  (isTwoColumnLayout || isCompactLandscape) && { width: 'auto', paddingHorizontal: 16 },
+                ]}
                 onPress={() => router.push('/(tabs)/tools?tab=graph' as any)}
                 accessibilityRole="button"
                 accessibilityLabel="Explore Synapse Graph"
@@ -370,7 +421,10 @@ export default function ProjectsScreen() {
               </TouchableOpacity>
 
               <TouchableOpacity
-                style={styles.emptyTertiaryBtn}
+                style={[
+                  styles.emptyTertiaryBtn,
+                  (isTwoColumnLayout || isCompactLandscape) && { width: 'auto', paddingHorizontal: 16 },
+                ]}
                 onPress={() => setShowTutorialModal(true)}
                 accessibilityRole="button"
                 accessibilityLabel="Watch 2-Minute Tutorial"
@@ -381,8 +435,10 @@ export default function ProjectsScreen() {
               </TouchableOpacity>
             </View>
           </View>
-          <SponsorBanner style={{ marginHorizontal: 16, marginTop: 18, marginBottom: 4 }} />
-          <LegalFooterLinks showVersion />
+          <View style={{ maxWidth: 760, width: '100%', alignSelf: 'center' }}>
+            <SponsorBanner style={{ marginTop: isCompactLandscape ? 8 : 18, marginBottom: 4 }} />
+            <LegalFooterLinks showVersion />
+          </View>
         </ScrollView>
 
         <NewProjectModal

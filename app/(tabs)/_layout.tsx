@@ -5,19 +5,21 @@ import { useBreakpoint } from '@/hooks/useBreakpoint';
 
 /**
  * Responsive navigation (Audit v3):
- * - Phones & small tablets (< 1024px): bottom tab bar (unchanged behaviour)
- * - Tablet landscape, laptops & desktops (>= 1024px): left sidebar with labels beside icons
+ * - Phones portrait (< 1024px): bottom tab bar
+ * - Phones landscape (short height < 520px, < 1024px): compact 44px beside-icon bottom bar
+ * - Tablet landscape, laptops & desktops (>= 1024px): clean fixed-width left sidebar
  */
 export default function TabLayout() {
-  const { isSidebarLayout } = useBreakpoint();
+  const { isSidebarLayout, isCompactLandscape } = useBreakpoint();
+  const useHorizontalLabels = isSidebarLayout || isCompactLandscape;
 
   return (
     <Tabs
       screenOptions={{
         headerShown: false,
         tabBarPosition: isSidebarLayout ? 'left' : 'bottom',
-        tabBarVariant: isSidebarLayout ? 'material' : 'uikit',
-        tabBarLabelPosition: isSidebarLayout ? 'beside-icon' : 'below-icon',
+        tabBarVariant: 'uikit',
+        tabBarLabelPosition: useHorizontalLabels ? 'beside-icon' : 'below-icon',
         tabBarActiveTintColor: IDE.primary,
         tabBarInactiveTintColor: IDE.muted,
         tabBarActiveBackgroundColor: isSidebarLayout ? IDE.surfaceHover : undefined,
@@ -27,19 +29,41 @@ export default function TabLayout() {
               borderRightColor: IDE.border,
               borderRightWidth: 1,
               borderTopWidth: 0,
-              minWidth: 220,
-              paddingTop: 12,
+              width: 224,
+              minWidth: 224,
+              maxWidth: 224,
+              paddingTop: 14,
+              paddingHorizontal: 8,
             }
-          : {
-              backgroundColor: IDE.surface,
-              borderTopColor: IDE.border,
-              borderTopWidth: 1,
-            },
+          : isCompactLandscape
+            ? {
+                backgroundColor: IDE.surface,
+                borderTopColor: IDE.border,
+                borderTopWidth: 1,
+                height: 44,
+                paddingVertical: 0,
+              }
+            : {
+                backgroundColor: IDE.surface,
+                borderTopColor: IDE.border,
+                borderTopWidth: 1,
+              },
         tabBarItemStyle: isSidebarLayout
-          ? { borderRadius: 10, marginHorizontal: 8, marginVertical: 2, minHeight: 44 }
-          : undefined,
+          ? {
+              borderRadius: 10,
+              marginHorizontal: 4,
+              marginVertical: 2,
+              minHeight: 44,
+              paddingHorizontal: 10,
+            }
+          : isCompactLandscape
+            ? {
+                minHeight: 40,
+                paddingVertical: 2,
+              }
+            : undefined,
         tabBarLabelStyle: {
-          fontSize: isSidebarLayout ? 13 : 11,
+          fontSize: isSidebarLayout ? 13 : isCompactLandscape ? 12 : 11,
           fontWeight: '600',
         },
       }}

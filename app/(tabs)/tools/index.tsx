@@ -13,6 +13,7 @@ import {
 } from 'lucide-react-native';
 import { IDE } from '@/constants/colors';
 import { PRODUCT_NAME } from '@/constants/branding';
+import { useBreakpoint } from '@/hooks/useBreakpoint';
 import { useApp } from '@/providers/AppProvider';
 import { useProject } from '@/providers/ProjectProvider';
 import { useChat } from '@/providers/ChatProvider';
@@ -78,6 +79,7 @@ type SubTabId = 'dashboard' | 'tools' | 'plans' | 'graph' | 'search' | 'chat';
 
 export default function ToolsScreen() {
   const router = useRouter();
+  const { contentMaxWidth, pagePadding, isCompactLandscape } = useBreakpoint();
   const {
     memos,
     addMemo,
@@ -385,7 +387,16 @@ export default function ToolsScreen() {
       ) : (
         <ScrollView
           style={styles.content}
-          contentContainerStyle={styles.contentInner}
+          contentContainerStyle={[
+            styles.contentInner,
+            {
+              width: '100%',
+              maxWidth: contentMaxWidth ?? 1160,
+              alignSelf: 'center',
+              paddingHorizontal: pagePadding,
+              paddingTop: isCompactLandscape ? 10 : 16,
+            },
+          ]}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="interactive"
         >

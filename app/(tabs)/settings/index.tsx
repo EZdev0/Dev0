@@ -13,6 +13,7 @@ import * as Clipboard from 'expo-clipboard';
 import { useRouter } from 'expo-router';
 import Head from 'expo-router/head';
 import { IDE } from '@/constants/colors';
+import { useBreakpoint } from '@/hooks/useBreakpoint';
 import {
   PRODUCT_NAME,
   APP_VERSION_LABEL,
@@ -115,10 +116,13 @@ export default function SettingsScreen() {
   const [showPoolDiagnostics, setShowPoolDiagnostics] = useState<boolean>(false);
   const [showAutonomousConfirmModal, setShowAutonomousConfirmModal] = useState<boolean>(false);
   const [expandedProviderInfo, setExpandedProviderInfo] = useState<string | null>(null);
+  const [backupKeysSearch, setBackupKeysSearch] = useState<string>('');
+  const [backupKeysExpanded, setBackupKeysExpanded] = useState<boolean>(false);
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
   const [showDynamicProviderModal, setShowDynamicProviderModal] = useState<boolean>(false);
   const [editingProviderProfile, setEditingProviderProfile] = useState<DynamicProviderProfile | null>(null);
   const [pendingModelsWafChallenge, setPendingModelsWafChallenge] = useState<WafChallengeDescriptor | null>(null);
+  const { contentMaxWidth, pagePadding, isTwoColumnLayout, isCompactLandscape } = useBreakpoint();
   const [remoteBrowserProbe, setRemoteBrowserProbe] = useState<{
     testing: boolean;
     ok?: boolean;
@@ -934,12 +938,26 @@ export default function SettingsScreen() {
       ) : null}
       <ScrollView
         style={styles.container}
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[
+          styles.content,
+          {
+            paddingHorizontal: pagePadding,
+            paddingTop: isCompactLandscape ? 10 : 14,
+            paddingBottom: isCompactLandscape ? 48 : 80,
+          },
+        ]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="interactive"
         showsVerticalScrollIndicator={false}
       >
-      {/* Simple vs Advanced View Mode Switch */}
+      <View
+        style={{
+          width: '100%',
+          maxWidth: contentMaxWidth ?? 1080,
+          alignSelf: 'center',
+        }}
+      >
+      {/* Compact Toolbar: Mode Summary + Simple / Advanced Switch */}
       <View
         style={{
           flexDirection: 'row',
@@ -947,17 +965,14 @@ export default function SettingsScreen() {
           justifyContent: 'space-between',
           flexWrap: 'wrap',
           gap: 10,
-          marginBottom: 12,
+          marginBottom: isCompactLandscape ? 8 : 12,
         }}
       >
-        <View style={{ flex: 1, minWidth: 150 }}>
-          <Text style={{ fontSize: 17, fontWeight: '800', color: IDE.text }}>Settings</Text>
-          <Text style={{ fontSize: 12, color: IDE.muted, marginTop: 2 }}>
-            {settingsViewMode === 'simple'
-              ? 'Essential workspace & AI controls'
-              : 'All providers, protocols, and beta tools'}
-          </Text>
-        </View>
+        <Text style={{ fontSize: 12, color: IDE.muted, flex: 1, minWidth: 160 }}>
+          {settingsViewMode === 'simple'
+            ? 'Essential workspace & AI settings'
+            : 'All providers, live diagnostics & beta controls'}
+        </Text>
         <View
           style={{
             flexDirection: 'row',
@@ -980,7 +995,7 @@ export default function SettingsScreen() {
             accessibilityRole="button"
             accessibilityLabel="Simple settings view"
             style={{
-              minHeight: 36,
+              minHeight: 34,
               paddingHorizontal: 12,
               borderRadius: 7,
               justifyContent: 'center',
@@ -1004,7 +1019,7 @@ export default function SettingsScreen() {
             accessibilityRole="button"
             accessibilityLabel="Advanced settings view"
             style={{
-              minHeight: 36,
+              minHeight: 34,
               paddingHorizontal: 12,
               borderRadius: 7,
               justifyContent: 'center',
@@ -1030,18 +1045,18 @@ export default function SettingsScreen() {
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
-        style={{ marginBottom: 16 }}
+        style={{ marginBottom: isCompactLandscape ? 10 : 16 }}
         contentContainerStyle={{ gap: 8, paddingVertical: 2 }}
       >
         {(
           [
-            { id: 'all', label: 'General', mode: 'main' as const },
-            { id: 'ai', label: 'AI', mode: 'main' as const },
-            { id: 'providers', label: 'API Providers', mode: 'main' as const },
-            { id: 'agent', label: 'Agent Behaviour', mode: 'main' as const },
+            { id: 'all', label: 'All', mode: 'main' as const },
+            { id: 'ai', label: 'AI & Provider', mode: 'main' as const },
+            { id: 'providers', label: 'Backup Keys', mode: 'main' as const },
+            { id: 'agent', label: 'Agent', mode: 'main' as const },
             { id: 'editor', label: 'Editor', mode: 'main' as const },
-            { id: 'advanced', label: 'Advanced', mode: 'beta' as const },
-            { id: 'about', label: 'About & Support', mode: 'main' as const },
+            { id: 'advanced', label: 'Beta & Tools', mode: 'beta' as const },
+            { id: 'about', label: 'About', mode: 'main' as const },
           ] as const
         ).map((tab) => {
           const isActive =
@@ -1051,7 +1066,11 @@ export default function SettingsScreen() {
           return (
             <TouchableOpacity
               key={tab.id}
-              style={[styles.sectionTab, isActive && styles.sectionTabActive, { minHeight: 40 }]}
+              style={[
+                styles.sectionTab,
+                isActive && styles.sectionTabActive,
+                { minHeight: isCompactLandscape ? 36 : 40 },
+              ]}
               onPress={() => {
                 if (tab.mode === 'beta') {
                   setSettingsViewMode('advanced');
@@ -1087,47 +1106,32 @@ export default function SettingsScreen() {
           {showSectionAi && (
           <View style={styles.section}>
             <View style={styles.sectionHeader}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>AI ACCESS &amp; PROVIDER</Text>
-              </View>
-              <TouchableOpacity
-                onPress={() => {
-                  setEditingProviderProfile(null);
-                  setShowDynamicProviderModal(true);
-                }}
-                accessibilityRole="button"
-                accessibilityLabel="Add or import custom AI provider"
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 5,
-                  minHeight: 40,
-                  paddingHorizontal: 10,
-                  paddingVertical: 6,
-                  borderRadius: 8,
-                  backgroundColor: IDE.primary + '1A',
-                  borderWidth: 1,
-                  borderColor: IDE.primary + '55',
-                }}
-                activeOpacity={0.75}
-              >
-                <Plus size={13} color={IDE.primary} />
-                <Text style={{ fontSize: 11, fontWeight: '700', color: IDE.primary }}>
-                  Add / Import Provider
-                </Text>
-              </TouchableOpacity>
+              <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>AI PROVIDER &amp; ACCESS</Text>
+              <Text style={{ fontSize: 11, color: IDE.muted }}>
+                {configuredProviderCount} configured
+              </Text>
             </View>
 
-            {/* Canonical 8-State AI Access Card (eliminates contradictory status counters) */}
+            {/* Responsive 2-column container on Landscape / Tablet / Desktop */}
             <View
               style={{
+                flexDirection: isTwoColumnLayout ? 'row' : 'column',
+                gap: 12,
+                alignItems: isTwoColumnLayout ? 'stretch' : 'stretch',
+                marginBottom: 12,
+              }}
+            >
+            {/* Canonical 8-State AI Access Card */}
+            <View
+              style={{
+                flex: isTwoColumnLayout ? 1 : undefined,
                 backgroundColor: IDE.surface,
                 borderWidth: 1,
                 borderColor: statusAccentColor + '55',
                 borderRadius: 12,
                 padding: 14,
-                marginBottom: 12,
                 gap: 10,
+                justifyContent: 'space-between',
               }}
             >
               <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10 }}>
@@ -1176,36 +1180,38 @@ export default function SettingsScreen() {
                   </Text>
                 </TouchableOpacity>
 
-                <TouchableOpacity
-                  onPress={() => setShowPoolDiagnostics((prev) => !prev)}
-                  accessibilityRole="button"
-                  accessibilityLabel="Toggle advanced pool diagnostics"
-                  style={{
-                    minHeight: 40,
-                    paddingHorizontal: 10,
-                    paddingVertical: 8,
-                    borderRadius: 8,
-                    backgroundColor: IDE.bg,
-                    borderWidth: 1,
-                    borderColor: IDE.border,
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 5,
-                  }}
-                  activeOpacity={0.75}
-                >
-                  <Text style={{ fontSize: 11, fontWeight: '600', color: IDE.textSecondary }}>
-                    Advanced Diagnostics
-                  </Text>
-                  {showPoolDiagnostics ? (
-                    <ChevronUp size={13} color={IDE.muted} />
-                  ) : (
-                    <ChevronDown size={13} color={IDE.muted} />
-                  )}
-                </TouchableOpacity>
+                {settingsViewMode === 'advanced' && (
+                  <TouchableOpacity
+                    onPress={() => setShowPoolDiagnostics((prev) => !prev)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Toggle advanced pool diagnostics"
+                    style={{
+                      minHeight: 40,
+                      paddingHorizontal: 10,
+                      paddingVertical: 8,
+                      borderRadius: 8,
+                      backgroundColor: IDE.bg,
+                      borderWidth: 1,
+                      borderColor: IDE.border,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 5,
+                    }}
+                    activeOpacity={0.75}
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: '600', color: IDE.textSecondary }}>
+                      Pool Stats
+                    </Text>
+                    {showPoolDiagnostics ? (
+                      <ChevronUp size={13} color={IDE.muted} />
+                    ) : (
+                      <ChevronDown size={13} color={IDE.muted} />
+                    )}
+                  </TouchableOpacity>
+                )}
               </View>
 
-              {showPoolDiagnostics && (
+              {settingsViewMode === 'advanced' && showPoolDiagnostics && (
                 <View
                   style={{
                     backgroundColor: IDE.bg,
@@ -1226,7 +1232,7 @@ export default function SettingsScreen() {
               )}
             </View>
 
-            <View style={styles.activeProviderCard}>
+            <View style={[styles.activeProviderCard, isTwoColumnLayout && { flex: 1.35 }]}>
               <View style={styles.activeProviderTop}>
                 <View style={[styles.providerIconLarge, currentProvider?.free ? styles.providerIconFree : styles.providerIconPaid]}>
                   {currentProvider?.free ? <Sparkles size={18} color="#fff" /> : <Globe size={18} color="#fff" />}
@@ -1857,15 +1863,19 @@ export default function SettingsScreen() {
                 </View>
               )}
             </View>
+            </View>
 
             <View style={styles.providerActions}>
               <TouchableOpacity
                 style={styles.changeProviderBtn}
-                onPress={() => setShowProviderPicker(!showProviderPicker)}
+                onPress={() => {
+                  setShowProviderPicker(!showProviderPicker);
+                  if (!showProviderPicker) setShowModelPicker(false);
+                }}
                 activeOpacity={0.7}
               >
                 <Text style={styles.changeProviderBtnText}>
-                  {showProviderPicker ? 'Hide Providers' : 'Change Provider'}
+                  {showProviderPicker ? 'Hide Providers' : 'Switch Provider'}
                 </Text>
                 {showProviderPicker ? (
                   <ChevronUp size={14} color={IDE.primary} />
@@ -1876,7 +1886,10 @@ export default function SettingsScreen() {
 
               <TouchableOpacity
                 style={styles.modelSelectBtn}
-                onPress={() => setShowModelPicker(!showModelPicker)}
+                onPress={() => {
+                  setShowModelPicker(!showModelPicker);
+                  if (!showModelPicker) setShowProviderPicker(false);
+                }}
                 activeOpacity={0.7}
               >
                 <Zap size={13} color={IDE.accent} />
@@ -1888,19 +1901,6 @@ export default function SettingsScreen() {
                 )}
               </TouchableOpacity>
             </View>
-
-            <AdvancedProviderDiagnostics
-              settings={settings}
-              updateSettings={updateSettings}
-              lastDiscoveryDiagnostics={lastDiscoveryDiagnostics}
-              lastModelsError={modelsFetchStatus && !modelsFetchStatus.ok ? modelsFetchStatus.message : null}
-              isLoadingModels={isLoadingModels}
-              onProbeModels={refreshProviderModels}
-              onNotify={(msg) => {
-                setCopyFeedback(msg);
-                setTimeout(() => setCopyFeedback(null), 2600);
-              }}
-            />
 
             {showProviderPicker && (
               <View style={styles.providerList}>
@@ -1982,17 +1982,21 @@ export default function SettingsScreen() {
                       </Text>
                     </TouchableOpacity>
                   </View>
+                  {/* Single unified Add Custom Provider action inside the Provider Picker */}
                   <TouchableOpacity
                     onPress={() => {
                       setEditingProviderProfile(null);
                       setShowDynamicProviderModal(true);
                     }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Add custom AI provider"
                     style={{
                       flexDirection: 'row',
                       alignItems: 'center',
                       justifyContent: 'center',
                       gap: 6,
                       minHeight: 40,
+                      paddingHorizontal: 12,
                       borderRadius: 8,
                       backgroundColor: IDE.primary + '16',
                       borderWidth: 1,
@@ -2002,7 +2006,7 @@ export default function SettingsScreen() {
                   >
                     <Plus size={13} color={IDE.primary} />
                     <Text style={{ fontSize: 12, fontWeight: '700', color: IDE.primary }}>
-                      Add Custom Provider / Import JSON, models.dev, LiteLLM, or cURL
+                      Add Custom Provider (URL, JSON, models.dev, or cURL)
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -2243,6 +2247,24 @@ export default function SettingsScreen() {
                 )}
               </View>
             )}
+
+            {/* Show Advanced Diagnostics cleanly AFTER pickers, only in Advanced mode, when a custom format is active, or when a fetch error occurs */}
+            {(settingsViewMode === 'advanced' ||
+              Boolean(modelsFetchStatus && !modelsFetchStatus.ok) ||
+              Boolean(settings.customFormat?.enabled)) && (
+              <AdvancedProviderDiagnostics
+                settings={settings}
+                updateSettings={updateSettings}
+                lastDiscoveryDiagnostics={lastDiscoveryDiagnostics}
+                lastModelsError={modelsFetchStatus && !modelsFetchStatus.ok ? modelsFetchStatus.message : null}
+                isLoadingModels={isLoadingModels}
+                onProbeModels={refreshProviderModels}
+                onNotify={(msg) => {
+                  setCopyFeedback(msg);
+                  setTimeout(() => setCopyFeedback(null), 2600);
+                }}
+              />
+            )}
           </View>
           )}
 
@@ -2380,80 +2402,179 @@ export default function SettingsScreen() {
           </View>
           )}
 
-          {showSectionProviders && (
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>ADDITIONAL API KEYS (BACKUP FALLBACK)</Text>
-            <Text style={styles.sectionSubtitle}>
-              API keys are stored only in this browser. Add backup keys for automatic fallback on rate limits.
-            </Text>
-
-            {effectiveProviders.filter(
+          {showSectionProviders && (() => {
+            const backupCandidates = effectiveProviders.filter(
               p =>
                 p.id !== 'rork' &&
                 p.id !== 'custom' &&
                 p.id !== 'ollama' &&
                 p.id !== 'lmstudio' &&
                 p.id !== settings.selectedProvider,
-            ).map(p => {
-              const keyValue = getProviderApiKey(settings, p.id);
-              return (
-                <View key={p.id} style={styles.extraKeyCard}>
-                  <View style={styles.extraKeyHeader}>
-                    <View style={styles.extraKeyLeft}>
-                      <Text style={styles.extraKeyName}>{p.name ?? p.id}</Text>
-                      {p.free && <View style={styles.freePillSm}><Text style={styles.freePillSmText}>FREE</Text></View>}
-                    </View>
-                    {keyValue ? (
-                      <View style={styles.keyConfiguredSm}>
-                        <CircleCheck size={10} color={IDE.accent} />
-                        <Text style={styles.keyConfiguredSmText}>OK</Text>
-                      </View>
-                    ) : null}
+            );
+            const configuredBackupCount = backupCandidates.filter(p => Boolean(getProviderApiKey(settings, p.id))).length;
+            const query = backupKeysSearch.trim().toLowerCase();
+            const filteredBackupProviders = query
+              ? backupCandidates.filter(
+                  p =>
+                    (p.name ?? p.id).toLowerCase().includes(query) ||
+                    p.id.toLowerCase().includes(query),
+                )
+              : backupCandidates;
+            const isListOpen = settingsCategory === 'providers' || backupKeysExpanded;
+
+            return (
+              <View style={styles.section}>
+                <TouchableOpacity
+                  onPress={() => {
+                    if (settingsCategory !== 'providers') {
+                      setBackupKeysExpanded(prev => !prev);
+                    }
+                  }}
+                  activeOpacity={settingsCategory === 'providers' ? 1 : 0.75}
+                  style={styles.sectionHeader}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.sectionTitle, { marginBottom: 2 }]}>
+                      BACKUP API KEYS ({configuredBackupCount} CONFIGURED)
+                    </Text>
+                    <Text style={[styles.sectionSubtitle, { marginBottom: 0 }]}>
+                      API keys are stored only in this browser. Add backup keys for automatic fallback on rate limits.
+                    </Text>
                   </View>
-                  <View style={styles.keyInputRowSm}>
-                    <Key size={12} color={IDE.muted} />
+                  {settingsCategory !== 'providers' && (
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 4,
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                        borderRadius: 8,
+                        backgroundColor: IDE.surface,
+                        borderWidth: 1,
+                        borderColor: IDE.border,
+                      }}
+                    >
+                      <Text style={{ fontSize: 11, fontWeight: '600', color: IDE.textSecondary }}>
+                        {isListOpen ? 'Collapse' : 'Show All'}
+                      </Text>
+                      {isListOpen ? (
+                        <ChevronUp size={13} color={IDE.muted} />
+                      ) : (
+                        <ChevronDown size={13} color={IDE.muted} />
+                      )}
+                    </View>
+                  )}
+                </TouchableOpacity>
+
+                {isListOpen && (
+                  <>
                     <TextInput
-                      style={styles.keyInputSm}
-                      value={keyValue}
-                      onChangeText={(v) => updateSettings(buildProviderKeyUpdate(settings, p.id, v))}
-                      placeholder={p.keyPlaceholder || '...'}
+                      style={{
+                        backgroundColor: IDE.surface,
+                        borderWidth: 1,
+                        borderColor: backupKeysSearch.trim() ? IDE.primary : IDE.border,
+                        borderRadius: 8,
+                        paddingHorizontal: 12,
+                        paddingVertical: 9,
+                        color: IDE.text,
+                        fontSize: 12,
+                        marginBottom: 10,
+                      }}
+                      value={backupKeysSearch}
+                      onChangeText={setBackupKeysSearch}
+                      placeholder={`Filter ${backupCandidates.length} backup providers...`}
                       placeholderTextColor={IDE.muted}
-                      secureTextEntry={!showKeys[p.id]}
                       autoCapitalize="none"
                       autoCorrect={false}
                     />
-                    <TouchableOpacity
-                      onPress={() => toggleKeyVisibility(p.id)}
-                      style={styles.eyeBtn}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    <View
+                      style={{
+                        flexDirection: isTwoColumnLayout ? 'row' : 'column',
+                        flexWrap: isTwoColumnLayout ? 'wrap' : 'nowrap',
+                        gap: 10,
+                      }}
                     >
-                      {showKeys[p.id] ? <EyeOff size={14} color={IDE.muted} /> : <Eye size={14} color={IDE.muted} />}
-                    </TouchableOpacity>
-                  </View>
-                  {p.docsUrl && !keyValue && (
-                    <TouchableOpacity
-                      style={styles.getKeyLinkSm}
-                      onPress={() => openSafeExternalUrl(p.docsUrl)}
-                      activeOpacity={0.7}
-                    >
-                      <ExternalLink size={10} color={IDE.primary} />
-                      <Text style={styles.getKeyLinkSmText}>{p.free ? 'Get free key' : 'Get key'}</Text>
-                    </TouchableOpacity>
-                  )}
-                </View>
-              );
-            })}
-          </View>
-          )}
+                      {filteredBackupProviders.map(p => {
+                        const keyValue = getProviderApiKey(settings, p.id);
+                        return (
+                          <View
+                            key={p.id}
+                            style={[
+                              styles.extraKeyCard,
+                              { marginBottom: 0 },
+                              isTwoColumnLayout && { width: '48.8%' as any },
+                            ]}
+                          >
+                            <View style={styles.extraKeyHeader}>
+                              <View style={styles.extraKeyLeft}>
+                                <Text style={styles.extraKeyName}>{p.name ?? p.id}</Text>
+                                {p.free && <View style={styles.freePillSm}><Text style={styles.freePillSmText}>FREE</Text></View>}
+                              </View>
+                              {keyValue ? (
+                                <View style={styles.keyConfiguredSm}>
+                                  <CircleCheck size={10} color={IDE.accent} />
+                                  <Text style={styles.keyConfiguredSmText}>OK</Text>
+                                </View>
+                              ) : null}
+                            </View>
+                            <View style={styles.keyInputRowSm}>
+                              <Key size={12} color={IDE.muted} />
+                              <TextInput
+                                style={styles.keyInputSm}
+                                value={keyValue}
+                                onChangeText={(v) => updateSettings(buildProviderKeyUpdate(settings, p.id, v))}
+                                placeholder={p.keyPlaceholder || '...'}
+                                placeholderTextColor={IDE.muted}
+                                secureTextEntry={!showKeys[p.id]}
+                                autoCapitalize="none"
+                                autoCorrect={false}
+                              />
+                              <TouchableOpacity
+                                onPress={() => toggleKeyVisibility(p.id)}
+                                style={styles.eyeBtn}
+                                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                              >
+                                {showKeys[p.id] ? <EyeOff size={14} color={IDE.muted} /> : <Eye size={14} color={IDE.muted} />}
+                              </TouchableOpacity>
+                            </View>
+                            {p.docsUrl && !keyValue && (
+                              <TouchableOpacity
+                                style={styles.getKeyLinkSm}
+                                onPress={() => openSafeExternalUrl(p.docsUrl)}
+                                activeOpacity={0.7}
+                              >
+                                <ExternalLink size={10} color={IDE.primary} />
+                                <Text style={styles.getKeyLinkSmText}>{p.free ? 'Get free key' : 'Get key'}</Text>
+                              </TouchableOpacity>
+                            )}
+                          </View>
+                        );
+                      })}
+                    </View>
+                  </>
+                )}
+              </View>
+            );
+          })()}
 
           {showSectionAgent && (
           <View style={styles.section}>
             <Text style={styles.sectionTitle}>PERSONA</Text>
-            <View style={styles.personaGrid}>
+            <View
+              style={[
+                styles.personaGrid,
+                isTwoColumnLayout && { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+              ]}
+            >
               {PERSONAS.map(p => (
                 <TouchableOpacity
                   key={p.id}
-                  style={[styles.personaCard, settings.persona === p.id && styles.personaCardActive]}
+                  style={[
+                    styles.personaCard,
+                    settings.persona === p.id && styles.personaCardActive,
+                    isTwoColumnLayout && { width: '48.8%' as any },
+                  ]}
                   onPress={() => updateSettings({ persona: p.id })}
                   activeOpacity={0.7}
                 >
@@ -2884,6 +3005,7 @@ export default function SettingsScreen() {
         <Text style={styles.footerText}>{APP_VERSION_LABEL}</Text>
         <Text style={styles.footerSubtext}>AI Code Workspace, Dev0 Agent &amp; Synapse Graph</Text>
         <LegalFooterLinks />
+      </View>
       </View>
     </ScrollView>
 

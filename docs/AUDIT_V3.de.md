@@ -1,16 +1,18 @@
 # EZdev Audit v3: Befunde, Umsetzung, offene Punkte
 
-Stand: 06.12.2026 · Branch: `audit-v3/ui-foundation-and-ci` · Basis: `main@8ed6f0a`
+Stand: 10.12.2026 · Branch: `audit-v3/ui-foundation-and-ci` · Basis: `main@8ed6f0a`
 
 ## 1. Was in diesem Branch geändert wurde
 
 | Datei | Änderung | Risiko |
 |---|---|---|
-| `constants/theme.ts` (neu) | Design-Tokens, 4 Breakpoints, reine Layout-Funktionen | Keins, nur neu |
-| `hooks/useBreakpoint.ts` (neu) | Responsiver Hook auf Basis `useWindowDimensions` | Keins, nur neu |
-| `app/(tabs)/_layout.tsx` | Ab 1024 px Sidebar links statt Tabbar unten, Labels 11/13 px statt 10 px, A11y-Labels | Gering, Handy-Layout unverändert |
+| `constants/theme.ts` | Design-Tokens, 4 Breakpoints, reine Layout- & Querformat-Funktionen (`isLandscapeViewport`, `isCompactHeightLandscape`, `shouldUseTwoColumnLayout`) | Keins |
+| `hooks/useBreakpoint.ts` | Responsiver Hook (`useWindowDimensions`) inkl. `isLandscape`, `isCompactLandscape` & `isTwoColumnLayout` | Keins |
+| `app/(tabs)/_layout.tsx` & Tab-Stack-Layouts | Ab 1024 px feste, saubere Sidebar links (`uikit`, 224 px); im Handy-Querformat (`height < 520`) kompakte 44-px-Tabbar mit Labels neben den Icons sowie flachere Stack-Header (42 px) | Gering, Handy-Hochformat unverändert |
+| `app/(tabs)/settings/index.tsx` | Doppelten Header („Settings“) und doppelte „Add Provider“-Buttons entfernt (ein zentraler „Add Custom Provider“-Einstieg im Provider-Picker); `AdvancedProviderDiagnostics` unter die Picker verschoben und im Simple-Modus ausgeblendet (außer bei Fehler/Custom Format); 2-Spalten-Querformat-Layout für AI-Status + Provider, Persona-Karten und durchsuchbare/einklappbare Backup-Keys | Gering, alle Funktionen erhalten |
+| `app/(tabs)/(home)/index.tsx`, `chat/index.tsx`, `tools/index.tsx` | Zentrierte `contentMaxWidth`-Container, kompaktes Guest-Banner & 2-Spalten-Empty-States im Querformat; Synapse Graph bleibt vollflächig | Gering |
 | `.github/workflows/lint.yml` | `continue-on-error` entfernt, Typecheck und Tests getrennt, `concurrency` | Gewollt: rote Checks zeigen echte Fehler |
-| `__tests__/utils/ui-foundation-v3.test.ts` (neu) | 8 Tests: Breakpoints, Tokens, CI-Gate, Sidebar | Keins |
+| `__tests__/utils/ui-foundation-v3.test.ts` | Erweiterte Tests: Breakpoints, Querformat-Helfer, Settings-Entschlackung, CI-Gate, Sidebar | Keins |
 | `scripts/test-runner.js` | Neue Suite Nr. 17 registriert | Keins |
 
 ## 2. Bereits erledigt (durch Commit 8ed6f0a, live bestätigt)

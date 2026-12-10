@@ -13,6 +13,7 @@ import { useRouter } from 'expo-router';
 import Head from 'expo-router/head';
 import { IDE } from '@/constants/colors';
 import { PRODUCT_NAME, AGENT_NAME, FREE_PROVIDER_LABEL } from '@/constants/branding';
+import { useBreakpoint } from '@/hooks/useBreakpoint';
 import { useChat } from '@/providers/ChatProvider';
 import { useAgent } from '@/providers/AgentProvider';
 import { useProject } from '@/providers/ProjectProvider';
@@ -27,6 +28,7 @@ import WafChallengeModal from '@/components/WafChallengeModal';
 
 export default function ChatScreen() {
   const router = useRouter();
+  const { contentMaxWidth, isCompactLandscape, isTwoColumnLayout, pagePadding } = useBreakpoint();
   const {
     messages, isLoading, isThinking, thinkingPhase,
     sendMessage, updateDraftPlanOnMessage, proceedWithDraftPlan,
@@ -749,56 +751,69 @@ export default function ChatScreen() {
             backgroundColor: IDE.surface,
             borderBottomWidth: 1,
             borderBottomColor: IDE.border,
-            paddingHorizontal: 14,
-            paddingVertical: 10,
-            gap: 8,
+            paddingHorizontal: pagePadding,
+            paddingVertical: isCompactLandscape ? 6 : 10,
           }}
         >
-          <Text style={{ fontSize: 12, color: IDE.text, lineHeight: 17 }}>
-            <Text style={{ fontWeight: '700', color: IDE.warning }}>Guest Mode: </Text>
-            Projects and chats are stored locally in this browser. Sign in with Google to sync and unlock shared pool keys.
-          </Text>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-            <TouchableOpacity
-              onPress={() => setShowFreePoolModal(true)}
-              accessibilityRole="button"
-              accessibilityLabel="Sign in with Google"
-              style={{
-                minHeight: 40,
-                paddingHorizontal: 12,
-                paddingVertical: 8,
-                borderRadius: 8,
-                backgroundColor: IDE.primary,
-                justifyContent: 'center',
-                alignItems: 'center',
-              }}
-              activeOpacity={0.8}
-            >
-              <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>
-                Sign in with Google
-              </Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={() => setGuestBannerDismissed(true)}
-              accessibilityRole="button"
-              accessibilityLabel="Continue as Guest"
-              style={{
-                minHeight: 40,
-                paddingHorizontal: 12,
-                paddingVertical: 8,
-                borderRadius: 8,
-                backgroundColor: IDE.bg,
-                borderWidth: 1,
-                borderColor: IDE.border,
-                justifyContent: 'center',
-                alignItems: 'center',
-              }}
-              activeOpacity={0.8}
-            >
-              <Text style={{ fontSize: 12, fontWeight: '600', color: IDE.textSecondary }}>
-                Continue as Guest
-              </Text>
-            </TouchableOpacity>
+          <View
+            style={{
+              width: '100%',
+              maxWidth: contentMaxWidth ?? 960,
+              alignSelf: 'center',
+              flexDirection: isTwoColumnLayout || isCompactLandscape ? 'row' : 'column',
+              alignItems: isTwoColumnLayout || isCompactLandscape ? 'center' : 'stretch',
+              justifyContent: 'space-between',
+              gap: 8,
+            }}
+          >
+            <Text style={{ fontSize: 12, color: IDE.text, lineHeight: 17, flex: isTwoColumnLayout || isCompactLandscape ? 1 : undefined }}>
+              <Text style={{ fontWeight: '700', color: IDE.warning }}>Guest Mode: </Text>
+              {isCompactLandscape
+                ? 'Stored locally in this browser. Sign in with Google to sync & unlock shared pool keys.'
+                : 'Projects and chats are stored locally in this browser. Sign in with Google to sync and unlock shared pool keys.'}
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              <TouchableOpacity
+                onPress={() => setShowFreePoolModal(true)}
+                accessibilityRole="button"
+                accessibilityLabel="Sign in with Google"
+                style={{
+                  minHeight: isCompactLandscape ? 34 : 40,
+                  paddingHorizontal: 12,
+                  paddingVertical: isCompactLandscape ? 5 : 8,
+                  borderRadius: 8,
+                  backgroundColor: IDE.primary,
+                  justifyContent: 'center',
+                  alignItems: 'center',
+                }}
+                activeOpacity={0.8}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>
+                  Sign in with Google
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setGuestBannerDismissed(true)}
+                accessibilityRole="button"
+                accessibilityLabel="Continue as Guest"
+                style={{
+                  minHeight: isCompactLandscape ? 34 : 40,
+                  paddingHorizontal: 12,
+                  paddingVertical: isCompactLandscape ? 5 : 8,
+                  borderRadius: 8,
+                  backgroundColor: IDE.bg,
+                  borderWidth: 1,
+                  borderColor: IDE.border,
+                  justifyContent: 'center',
+                  alignItems: 'center',
+                }}
+                activeOpacity={0.8}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '600', color: IDE.textSecondary }}>
+                  Continue as Guest
+                </Text>
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
       )}
@@ -808,17 +823,42 @@ export default function ChatScreen() {
       {showEmptyState ? (
         <ScrollView
           style={styles.emptyScroll}
-          contentContainerStyle={styles.emptyState}
+          contentContainerStyle={[
+            styles.emptyState,
+            {
+              padding: isCompactLandscape ? 14 : 28,
+              paddingHorizontal: pagePadding,
+              paddingBottom: isCompactLandscape ? 20 : 40,
+            },
+          ]}
           keyboardShouldPersistTaps="handled"
         >
-          <View style={styles.emptyIcon}>
-            <Sparkles size={32} color={IDE.primary} />
-          </View>
-          <Text style={styles.emptyTitle}>{PRODUCT_NAME} · {AGENT_NAME}</Text>
+          <View
+            style={{
+              width: '100%',
+              maxWidth: contentMaxWidth ?? 860,
+              alignSelf: 'center',
+              alignItems: 'center',
+            }}
+          >
+          {!isCompactLandscape && (
+            <View style={styles.emptyIcon}>
+              <Sparkles size={32} color={IDE.primary} />
+            </View>
+          )}
+          <Text style={[styles.emptyTitle, isCompactLandscape && { fontSize: 17, marginBottom: 4 }]}>
+            {PRODUCT_NAME} · {AGENT_NAME}
+          </Text>
           <Text style={{ fontSize: 12, color: IDE.primary, fontWeight: '600', marginBottom: 4 }}>
             {AGENT_NAME} is the coding agent inside {PRODUCT_NAME}
           </Text>
-          <Text style={styles.emptySubtitle}>
+          <Text
+            style={[
+              styles.emptySubtitle,
+              { maxWidth: 640 },
+              isCompactLandscape && { fontSize: 12, lineHeight: 17 },
+            ]}
+          >
             {currentProject
               ? 'Active Sandbox: "' + currentProject.name + '".\nNormal Chat Mode generates downloadable ZIP bundles & Draft Plans; switch to Agent Mode for direct file edits and Restore Points.'
               : 'Normal Chat Mode active — generate downloadable ZIP bundles, inspect Memory Graph, and draft execution plans before editing files.'}
@@ -827,43 +867,71 @@ export default function ChatScreen() {
             <View style={styles.warningBanner}>
               <Text style={styles.warningText}>
                 No API key configured.{"\n"}
-                Open Settings → AI or API Providers to use {FREE_PROVIDER_LABEL} or add your own key.
+                Open Settings → AI &amp; Provider to use {FREE_PROVIDER_LABEL} or add your own key.
               </Text>
             </View>
           )}
 
-          <View style={styles.modeInfo}>
+          <View
+            style={[
+              styles.modeInfo,
+              (isTwoColumnLayout || isCompactLandscape) && {
+                flexDirection: 'row',
+                marginTop: isCompactLandscape ? 12 : 20,
+              },
+            ]}
+          >
             <TouchableOpacity
-              style={[styles.modeInfoItem, !agentMode && styles.modeInfoItemActive]}
+              style={[
+                styles.modeInfoItem,
+                !agentMode && styles.modeInfoItemActive,
+                (isTwoColumnLayout || isCompactLandscape) && { flex: 1 },
+              ]}
               onPress={() => setAgentMode(false)}
               activeOpacity={0.7}
             >
               <MessageSquare size={16} color={!agentMode ? IDE.primary : IDE.muted} />
               <View style={styles.modeInfoText}>
                 <Text style={[styles.modeInfoTitle, !agentMode && { color: IDE.primary }]}>Normal Chat Mode (Isolated)</Text>
-                <Text style={styles.modeInfoDesc}>Creates downloadable ZIP bundles, Draft Plans, Cross-Chat recall & Memory Graph</Text>
+                <Text style={styles.modeInfoDesc}>Creates downloadable ZIP bundles, Draft Plans, Cross-Chat recall &amp; Memory Graph</Text>
               </View>
               {!agentMode && <View style={styles.modeActiveIndicator} />}
             </TouchableOpacity>
             <TouchableOpacity
-              style={[styles.modeInfoItem, agentMode && styles.modeInfoItemActive]}
+              style={[
+                styles.modeInfoItem,
+                agentMode && styles.modeInfoItemActive,
+                (isTwoColumnLayout || isCompactLandscape) && { flex: 1 },
+              ]}
               onPress={() => setAgentMode(true)}
               activeOpacity={0.7}
             >
               <Brain size={16} color={agentMode ? IDE.accent : IDE.muted} />
               <View style={styles.modeInfoText}>
-                <Text style={[styles.modeInfoTitle, agentMode && { color: IDE.accent }]}>Dev0 Agent Mode (Full Tools & Git)</Text>
-                <Text style={styles.modeInfoDesc}>Full project filesystem, Git restore points & Sub-Agent orchestration</Text>
+                <Text style={[styles.modeInfoTitle, agentMode && { color: IDE.accent }]}>Dev0 Agent Mode (Full Tools &amp; Git)</Text>
+                <Text style={styles.modeInfoDesc}>Full project filesystem, Git restore points &amp; Sub-Agent orchestration</Text>
               </View>
               {agentMode && <View style={[styles.modeActiveIndicator, { backgroundColor: IDE.accent }]} />}
             </TouchableOpacity>
           </View>
 
-          <View style={styles.suggestionList}>
+          <View
+            style={[
+              styles.suggestionList,
+              (isTwoColumnLayout || isCompactLandscape) && {
+                flexDirection: 'row',
+                flexWrap: 'wrap',
+                marginTop: isCompactLandscape ? 10 : 16,
+              },
+            ]}
+          >
             {contextSuggestions.map((s, i) => (
               <TouchableOpacity
                 key={i}
-                style={styles.suggestion}
+                style={[
+                  styles.suggestion,
+                  (isTwoColumnLayout || isCompactLandscape) && { width: '48.8%' as any },
+                ]}
                 onPress={() => { setInput(s.text); if (s.agent) setAgentMode(true); }}
                 activeOpacity={0.7}
               >
@@ -872,11 +940,20 @@ export default function ChatScreen() {
               </TouchableOpacity>
             ))}
           </View>
+          </View>
         </ScrollView>
       ) : showPlanOnly ? (
         <ScrollView
           style={styles.planOnlyScroll}
-          contentContainerStyle={styles.planOnlyContent}
+          contentContainerStyle={[
+            styles.planOnlyContent,
+            {
+              width: '100%',
+              maxWidth: contentMaxWidth ?? 920,
+              alignSelf: 'center',
+              paddingHorizontal: pagePadding,
+            },
+          ]}
           keyboardShouldPersistTaps="handled"
         >
           {planComponent}
@@ -888,7 +965,14 @@ export default function ChatScreen() {
           renderItem={renderMessage}
           keyExtractor={item => item?.id ?? Math.random().toString()}
           style={styles.messageList}
-          contentContainerStyle={styles.messageListContent}
+          contentContainerStyle={[
+            styles.messageListContent,
+            {
+              width: '100%',
+              maxWidth: contentMaxWidth ?? 920,
+              alignSelf: 'center',
+            },
+          ]}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="interactive"
           onContentSizeChange={() => {

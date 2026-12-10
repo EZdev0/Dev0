@@ -8,7 +8,10 @@ import {
   getContentMaxWidth,
   getGridColumns,
   getPagePadding,
+  isCompactHeightLandscape,
+  isLandscapeViewport,
   shouldUseSidebar,
+  shouldUseTwoColumnLayout,
 } from '@/constants/theme';
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -48,6 +51,16 @@ describe('EZdev Audit v3: Responsive UI Foundation', () => {
     expect(getPagePadding(375)).toBeLessThan(getPagePadding(1600));
   });
 
+  it('detects landscape, compact phone landscape, and two-column layouts accurately', () => {
+    expect(isLandscapeViewport(844, 390)).toBe(true);
+    expect(isLandscapeViewport(390, 844)).toBe(false);
+    expect(isCompactHeightLandscape(844, 390)).toBe(true);
+    expect(isCompactHeightLandscape(1280, 800)).toBe(false);
+    expect(shouldUseTwoColumnLayout(390)).toBe(false);
+    expect(shouldUseTwoColumnLayout(768)).toBe(true);
+    expect(shouldUseTwoColumnLayout(1440)).toBe(true);
+  });
+
   it('keeps breakpoints ascending and touch target accessible', () => {
     expect(BREAKPOINTS.medium).toBeGreaterThan(BREAKPOINTS.compact);
     expect(BREAKPOINTS.expanded).toBeGreaterThan(BREAKPOINTS.medium);
@@ -69,9 +82,25 @@ describe('EZdev Audit v3: CI Gate Regression', () => {
     expect(workflow).toContain('npm test');
   });
 
-  it('renders the tab bar as a sidebar on wide screens', () => {
+  it('renders the tab bar as a sidebar on wide screens and compacts it in phone landscape', () => {
     const layout = fs.readFileSync(path.join(ROOT, 'app', '(tabs)', '_layout.tsx'), 'utf8');
     expect(layout).toContain('useBreakpoint');
     expect(layout).toContain("tabBarPosition: isSidebarLayout ? 'left' : 'bottom'");
+    expect(layout).toContain('isCompactLandscape');
+  });
+
+  it('keeps Settings uncluttered with a single Add Custom Provider flow and responsive landscape grids across tabs', () => {
+    const settings = fs.readFileSync(path.join(ROOT, 'app', '(tabs)', 'settings', 'index.tsx'), 'utf8');
+    expect(settings).toContain('useBreakpoint');
+    expect(settings).not.toContain('Add / Import Provider');
+    expect(settings).toContain('Add Custom Provider (URL, JSON, models.dev, or cURL)');
+    expect(settings.indexOf('showProviderPicker &&')).toBeLessThan(settings.indexOf('<AdvancedProviderDiagnostics'));
+
+    const home = fs.readFileSync(path.join(ROOT, 'app', '(tabs)', '(home)', 'index.tsx'), 'utf8');
+    const chat = fs.readFileSync(path.join(ROOT, 'app', '(tabs)', 'chat', 'index.tsx'), 'utf8');
+    const tools = fs.readFileSync(path.join(ROOT, 'app', '(tabs)', 'tools', 'index.tsx'), 'utf8');
+    expect(home).toContain('useBreakpoint');
+    expect(chat).toContain('useBreakpoint');
+    expect(tools).toContain('useBreakpoint');
   });
 });
